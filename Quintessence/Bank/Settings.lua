@@ -22,6 +22,11 @@ It holds what would crowd the bank's window:
     [ ] On login        [ ] Primary talents    [ ] Secondary talents
     Gear set                     Subtlety: PvP Sub                [Remove]
                                  [A spec's set...]
+    Action bars                  Group 1: copy saved 27 Nov 14:32, 68 buttons
+                                 Group 2: no copy
+                                 [Save a copy] [Revert to copy]
+                                 (shown while Loadouts:BarsOn; the buttons
+                                 only for the loadout in use)
     By talents                   While Combat                     [Remove]
                                  [While <tree>] [A talent...]
                                                                   [Close]
@@ -326,6 +331,7 @@ local function button(self, text, width, x, y, onClick)
     end
     widget:SetText(text)
     widget:SetWidth(width)
+    widget:SetDisabled(false)
     widget:SetCallback("OnClick", onClick)
     put(widget, self.frame, x, y)
     return widget
@@ -542,6 +548,9 @@ function BankSettings:RefreshLoadout(y, name, loadout)
         end
         y = y + ROW_H + GAP
         y = self:RefreshGear(y, name)
+        if Loadouts:BarsOn() then
+            y = self:RefreshBars(y, name)
+        end
 
         caption(self, "By talents", PAD, y)
         local any = false
@@ -572,8 +581,8 @@ function BankSettings:RefreshLoadout(y, name, loadout)
         note:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -y)
         note:SetWidth(CONTENT_W)
         note:SetJustifyH("LEFT")
-        note:SetText(DIM_COLOR .. "The talents decide, at login too: the first rule that matches, then the"
-            .. " talent group; the login loadout when nothing else does. The talent rules count for every "
+        note:SetText(DIM_COLOR .. "The talents decide, at login too: the rules add up (one of its specs, and"
+            .. " every talent); then the talent group; the login loadout when nothing else does. The talent rules count for every "
             .. (UnitClass and UnitClass("player") or "character") .. "; Use it is this character's.|r")
         note:Show()
         y = y + 3 * 14 + GAP
@@ -619,6 +628,39 @@ function BankSettings:RefreshGear(y, name)
     pick:SetCallback("OnClick", function(widget) self:PickGear(name, sets, widget.frame) end)
     y = y + ROW_H
     caption(self, DIM_COLOR .. "Or put a set on with this loadout in use: a spec with none keeps it.|r", PAD, y - 4)
+    return y + CAPTION_H - 4 + GAP
+end
+
+-- This character's saved copy of the loadout's bars, per talent group;
+-- saved and reverted for the group in use, while the loadout is.
+function BankSettings:RefreshBars(y, name)
+    caption(self, "Action bars", PAD, y)
+    for group = 1, 2 do
+        local copy = Loadouts:Copy(name, group)
+        local count = copy and Loadouts.CopyCount(copy)
+        row(self, "Group " .. group .. ": " .. (copy and ("copy saved " .. Loadouts.SavedWhen(copy) .. ", " .. count
+            .. (count == 1 and " button" or " buttons")) or (DIM_COLOR .. "no copy|r")), y)
+        y = y + ROW_H
+    end
+    local can = Loadouts:CanCopy(name)
+    local x = PAD + LABEL_W
+    local save = button(self, "Save a copy", 110, x, y, function()
+        local _, summary = Loadouts:SaveCopy(name)
+        addon:Print(summary)
+    end)
+    save:SetDisabled(not can)
+    local revert = button(self, "Revert to copy", 120, x + 110 + 4, y, function()
+        local copy = Loadouts:Copy(name)
+        if copy then
+            addon.Dialog:Show("QMB_REVERT_BARS", "Put talent group "
+                .. (GetActiveTalentGroup and GetActiveTalentGroup() or 1) .. "'s bars back as saved on "
+                .. Loadouts.SavedWhen(copy) .. "? What has changed since is lost.", { name = name })
+        end
+    end)
+    revert:SetDisabled(not (can and Loadouts:Copy(name)))
+    y = y + ROW_H
+    caption(self, DIM_COLOR .. (can and "The bars follow what you drag; a copy stays as saved."
+        or "Apply it to save or revert its bars.") .. "|r", PAD, y - 4)
     return y + CAPTION_H - 4 + GAP
 end
 

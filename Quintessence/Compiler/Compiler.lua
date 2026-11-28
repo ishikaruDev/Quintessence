@@ -330,6 +330,7 @@ Compiler.freePins = freePins
 local fieldNames = {
     PLAYER_CLASS = "PLAYER_CLASS",
     PLAYER_SPEC = "PLAYER_SPEC",
+    PLAYER_NAME = "PLAYER_NAME",
     CLASS = "CLASS",
     SPEC = "SPEC",
     INSTANCE = "INSTANCE",
@@ -856,11 +857,71 @@ local function readMeasureAmount(scanner, measure)
     return tonumber(digits) * factor, digits .. string.lower(unit)
 end
 
--- The comparison after a measure: <, <=, > or >= and the amount.
+-- A count tested for equality, after its "=": one whole number (=5) or a
+-- list ([3, 4]). Returns the set of counts and the text as written, or nil
+-- and a message naming `what`.
+local function readCountEquality(scanner, what)
+    scanner:skipSpace()
+    local start = scanner.pos
+    local listed = scanner.text:sub(start, start) == "["
+    local counts = {}
+    if listed then
+        scanner.pos = start + 1
+    end
+    repeat
+        scanner:skipSpace()
+        local digits = scanner.text:match("^%d+", scanner.pos)
+        if not digits or scanner.text:match("^[%w_.]", scanner.pos + #digits) then
+            return nil, "Expected a whole number" .. (listed and " in the list" or "") .. " after " .. what .. "="
+        end
+        counts[tonumber(digits)] = true
+        scanner.pos = scanner.pos + #digits
+        scanner:skipSpace()
+        local more = listed and scanner.text:sub(scanner.pos, scanner.pos) == ","
+        if more then
+            scanner.pos = scanner.pos + 1
+        end
+    until not more
+    if listed then
+        if scanner.text:sub(scanner.pos, scanner.pos) ~= "]" then
+            return nil, "Expected , or ] in the list after " .. what .. "="
+        end
+        scanner.pos = scanner.pos + 1
+    end
+    return counts, scanner.text:sub(start, scanner.pos - 1)
+end
+
+-- Whether a measured count or time passes a comparison's op and amount
+-- (= tests the set of counts).
+local function compareAmount(measured, condition)
+    local amount, op = condition.amount, condition.op
+    if op == "=" then
+        return condition.counts[measured] == true
+    end
+    return (op == "<" and measured < amount) or (op == "<=" and measured <= amount)
+        or (op == ">" and measured > amount) or (op == ">=" and measured >= amount)
+end
+
+-- The comparison after a measure: <, <=, > or >= and the amount, or for
+-- .STACKS also = and a count or list of counts.
 local function readMeasureComparison(scanner, measure)
     scanner:skipSpace()
-    local op = scanner.text:match("^[<>]=?", scanner.pos)
-    if not op then
+    local op = scanner.text:match("^[<>=]=?", scanner.pos)
+    if op == "=" and measure.measure == "STACKS" then
+        scanner.pos = scanner.pos + 1
+        local counts, countsText = readCountEquality(scanner, ".STACKS")
+        if not counts then
+            return nil, countsText
+        end
+        return {
+            field = measure.field, placeholder = measure.placeholder, aura = measure.aura,
+            measure = measure.measure, op = op, counts = counts, amountText = countsText,
+        }
+    end
+    if not op or op:sub(1, 1) == "=" then
+        if measure.measure == "STACKS" then
+            return nil, "Expected =, <, <=, > or >= after .STACKS"
+        end
         return nil, "Expected <, <=, > or >= after ." .. measure.measure
     end
     scanner.pos = scanner.pos + #op
@@ -1958,9 +2019,7 @@ local function measureConditionMatches(values, condition)
             measured = entry.count
         end
     end
-    local amount, op = condition.amount, condition.op
-    local matched = (op == "<" and measured < amount) or (op == "<=" and measured <= amount)
-        or (op == ">" and measured > amount) or (op == ">=" and measured >= amount)
+    local matched = compareAmount(measured, condition)
     if condition.negated then
         return not matched
     end
@@ -2805,7 +2864,7 @@ end
 -- opponent's class is revealed (§5.7), and for placeholder addresses, whose
 -- unit changes with the roster and the pins.
 local function fieldWatches(field)
-    if field:sub(1, 4) == "VAR:" or field == "PLAYER_CLASS" then
+    if field:sub(1, 4) == "VAR:" or field == "PLAYER_CLASS" or field == "PLAYER_NAME" then
         return nil
     end
     local auraAddress = field:match("^AURA:([^:]+)$")
@@ -3025,6 +3084,34 @@ function Compiler.Lint(parsed)
         end
     end
     return warnings
+end
+
+-- Whether a parsed template's conditions (#IF, #MODE and #DECLARE) read
+-- PLAYER_NAME or PLAYER_CLASS: fixed for the session, so no #WATCH ever
+-- selects their branch, and login compiles such a template against the live
+-- state (§11.1).
+function Compiler.ReadsSessionFields(parsed)
+    local function scanGroups(groups)
+        for _, group in ipairs(groups or {}) do
+            for _, condition in ipairs(group) do
+                if condition.field == "PLAYER_NAME" or condition.field == "PLAYER_CLASS" then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+    for _, name in ipairs(parsed.declareOrder or {}) do
+        if scanGroups(parsed.declares[name].groups) then
+            return true
+        end
+    end
+    for _, form in ipairs(parsed.forms or {}) do
+        if scanGroups(form.groups) then
+            return true
+        end
+    end
+    return false
 end
 
 -- The #WATCHes a parsed template needs: its conditions' (#IF, #MODE and
@@ -3549,6 +3636,8 @@ local keywordSet = { AND = true, OR = true, NOT = true }
 local function tokenizeExpression(line, pos, add)
     local length = #line
     local expectValue = false
+    -- What the values after "=" are: a count (.STACKS) is a number.
+    local valueKind = "value"
     local function valueSuffix(at)
         return at
     end
@@ -3584,7 +3673,7 @@ local function tokenizeExpression(line, pos, add)
                     inner = inner + 1
                 else
                     local s, e = line:find("^[^,%]%s]+", inner)
-                    add(s, e, "value")
+                    add(s, e, valueKind)
                     inner = e + 1
                 end
             end
@@ -3602,7 +3691,9 @@ local function tokenizeExpression(line, pos, add)
             local s, e = line:find("^%a+", pos + 1)
             add(pos, pos, "operator")
             if s then
-                add(s, e, auraMeasures[string.upper(line:sub(s, e))] and "field" or "badfield")
+                local measure = string.upper(line:sub(s, e))
+                add(s, e, auraMeasures[measure] and "field" or "badfield")
+                valueKind = measure == "STACKS" and "number" or "value"
                 pos = e + 1
             else
                 pos = pos + 1
@@ -3623,7 +3714,7 @@ local function tokenizeExpression(line, pos, add)
             if not s then
                 pos = pos + 1
             else
-                add(s, e, "value")
+                add(s, e, valueKind)
                 pos = valueSuffix(e + 1)
                 expectValue = false
             end
@@ -3637,6 +3728,7 @@ local function tokenizeExpression(line, pos, add)
                 local upper = string.upper(word)
                 local nextChar = line:match("^%s*(.)", e + 1)
                 local measureAddress
+                valueKind = "value"
                 local measureKind = upper:match("^(AURA):")
                 if measureKind then
                     if upper:sub(-1) == ":" and (nextChar == '"' or nextChar == "'") then

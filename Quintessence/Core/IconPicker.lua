@@ -17,14 +17,19 @@ ElvUI skins it).
 
 The grid is virtual: 40 cell slots relabelled on scroll, never one frame per
 icon. The icons are the ones the native macro popup lists (GetNumMacroIcons /
-GetMacroIconInfo), read once per open; records keep storing texture paths.
+GetMacroIconInfo), then the item icons (GetNumMacroItemIcons /
+GetMacroItemIconInfo) the macro list doesn't already have, read once per
+open; records keep storing texture paths. A game macro can only take an
+icon from the macro list (CreateMacro / EditMacro take its index), so a
+picker for one opens with macroOnly and lists no item icons.
 Search is a case-insensitive substring of the file name (the part after
 Interface\Icons\), applied once typing pauses.
 
-  IconPicker:Open(currentIcon, onAccept, anchor)
+  IconPicker:Open(currentIcon, onAccept, anchor, macroOnly)
       onAccept(path) on OK, onAccept(nil) on Reset; Cancel / Escape run
       nothing. anchor: the window to center on and veil (default: the
-      dialogs' owner). Opening again replaces an open picker.
+      dialogs' owner). macroOnly: the macro icons only (a game macro's).
+      Opening again replaces an open picker.
   IconPicker:Select(path), :Accept(), :Reset(), :Cancel(), :IsShown(),
   :SetFilter(text) (at once, no delay), :SetOffset(row), :Scroll(rows).
   Fields: cells, list (the filtered paths), offset (in grid rows), selected.
@@ -522,21 +527,30 @@ function IconPicker:Select(path)
     self:UpdateSelection()
 end
 
--- Every icon the native macro popup lists.
-local function readIcons()
-    local icons, names = {}, {}
-    local count = GetNumMacroIcons and GetNumMacroIcons() or 0
-    for index = 1, count do
-        local path = GetMacroIconInfo(index)
-        if path then
-            icons[#icons + 1] = path
-            names[#names + 1] = fileName(path):lower()
+-- Every icon the native macro popup lists, then (unless macroOnly) the item
+-- icons, each once.
+local function readIcons(macroOnly)
+    local icons, names, seen = {}, {}, {}
+    local function addAll(count, info)
+        for index = 1, count do
+            local path = info(index)
+            if path and not seen[path:lower()] then
+                seen[path:lower()] = true
+                icons[#icons + 1] = path
+                names[#names + 1] = fileName(path):lower()
+            end
         end
+    end
+    if GetNumMacroIcons then
+        addAll(GetNumMacroIcons(), GetMacroIconInfo)
+    end
+    if GetNumMacroItemIcons and not macroOnly then
+        addAll(GetNumMacroItemIcons(), GetMacroItemIconInfo)
     end
     return icons, names
 end
 
-function IconPicker:Open(currentIcon, onAccept, anchor)
+function IconPicker:Open(currentIcon, onAccept, anchor, macroOnly)
     self:Build()
     self:Cancel()
     addon.Dialog:Cancel()
@@ -549,7 +563,7 @@ function IconPicker:Open(currentIcon, onAccept, anchor)
     self.onAccept = onAccept
     self.isOpen = true
 
-    self.icons, self.names = readIcons()
+    self.icons, self.names = readIcons(macroOnly)
     self.searchBox:SetText("")
     self.placeholder:Show()
     self.selected = currentIcon

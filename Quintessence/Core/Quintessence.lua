@@ -677,6 +677,14 @@ function addon:CompileAllDefaults()
         local output, compileError = self:CompileDefault(template)
         if not output then
             self:Print(template.name .. ": " .. compileError)
+        elseif template.parsed and self.Compiler.ReadsSessionFields(template.parsed) then
+            -- PLAYER_NAME / PLAYER_CLASS never change, so no watched event
+            -- would ever move such a template off #DEFAULT (§11.1).
+            if self:IsInCombat() then
+                template.dirty = true
+            else
+                self:CompileCurrent(template)
+            end
         end
     end
 end
@@ -1383,7 +1391,8 @@ do
     local elapsed = 0
     auraTimeTimer:SetScript("OnUpdate", function(_, delta)
         elapsed = elapsed + delta
-        if elapsed < AURA_TIME_TICK_SECONDS then
+        local tick = AURA_TIME_TICK_SECONDS
+        if elapsed < tick then
             return
         end
         elapsed = 0

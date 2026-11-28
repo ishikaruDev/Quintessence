@@ -218,6 +218,8 @@ end
 local function refreshPlayerClass()
     local _, class = UnitClass("player")
     State.values.PLAYER_CLASS = class
+    local name = UnitName and UnitName("player")
+    State.values.PLAYER_NAME = name and string.upper(name) or nil
 end
 
 -- group: a talent group (nil: the active one).

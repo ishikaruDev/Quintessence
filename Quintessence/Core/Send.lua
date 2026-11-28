@@ -255,6 +255,17 @@ local function inCombat()
     return InCombatLockdown and InCombatLockdown()
 end
 
+-- A whole number from 1 to `most`.
+local function validCount(number, most)
+    return number ~= nil and number == math.floor(number) and number >= 1 and number <= most
+end
+
+-- The most chunks an offer of `size` bytes can take: every byte escaped
+-- (%XX), and a chunk can end up to two characters short of CHUNK.
+local function maxChunks(size)
+    return math.ceil(size * 3 / (CHUNK - 2))
+end
+
 local function fromSender(self, kind, id, sender, fields)
     local incoming = self.incoming
     if kind == "O" or kind == "M" then
@@ -266,7 +277,7 @@ local function fromSender(self, kind, id, sender, fields)
             whisper(sender, "V", id)
             return
         end
-        if not scope or not name or not size or size > MAX_SIZE then
+        if not scope or not name or not validCount(size, MAX_SIZE) then
             whisper(sender, "D", id)
             return
         end
@@ -289,7 +300,10 @@ local function fromSender(self, kind, id, sender, fields)
         finishIncoming(self, sender .. " withdrew the offer of " .. incoming.name .. ".")
     elseif kind == "C" and incoming.stage == "receiving" then
         local index, total, data = tonumber(fields[1]), tonumber(fields[2]), fields[3] or ""
-        if not index or not total or total < 1 or index > total then
+        -- The first chunk fixes the total, within what the offered size
+        -- allows; any chunk out of line with it is dropped.
+        if not validCount(total, incoming.total or maxChunks(incoming.size))
+            or (incoming.total and total ~= incoming.total) or not validCount(index, total) or #data > CHUNK then
             return
         end
         incoming.total = total
@@ -339,6 +353,12 @@ end
 -- All chunks in: imported as pasted export text (a macro: into the bank).
 function Send:Import(incoming)
     local text = decode(table.concat(incoming.parts, "", 1, incoming.total))
+    if #text ~= incoming.size then
+        whisper(incoming.sender, "R", incoming.id, "the text arrived incomplete")
+        finishIncoming(self, "Couldn't take " .. incoming.name .. " from " .. incoming.sender
+            .. ": the text arrived incomplete.")
+        return
+    end
     if incoming.kind == "macro" then
         return self:ImportMacro(incoming, text)
     end

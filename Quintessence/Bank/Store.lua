@@ -37,7 +37,9 @@ first one made.
   Bank:SlotBody(id)           -> what a slot holds for it
   Bank:LinksOf(macro)         -> the ids a slot (Macros.Get) is linked to
   Bank:LinkOf(macro)          -> one of them: see Links
-  Bank:SlotsOf(id)            -> the linked slots' indexes, both tabs
+  Bank:SlotsOf(id)            -> the indexes of the slots that hold it as
+                              it is, both tabs (an identical copy's too)
+  Bank:SlotsLinkedTo(id)      -> those whose link (LinkOf) is it
   Bank:SaveSlot(index, section, category) -> id, "saved" | "updated" |
                               "linked" (it already was); or nil, the error
   Bank:HeldIn(macro, section, category) -> the id of the bank macro there
@@ -53,6 +55,14 @@ first one made.
   Bank:Load(id, tab)          -> the slot's index; or nil and the error.
                               Into the tab's macro of that name, else a
                               free slot.
+  Bank:TabPlaces(tab)         -> { section, category }... the tab is filled
+                              from: its loadout's, then its last fill
+  Bank:MoveSlot(index, tab, place, keep) -> the slot's new index; or nil
+                              and the error. The macro goes to the other
+                              tab, the buttons that held it with it; its
+                              bank macro moves to `place` (nil: it stays
+                              where it is). keep: the slot stays too, and
+                              the bank macro is copied to `place`.
   Bank:FillTab(tab, ids, rescue) -> placed, the first error, rescued, the
                               rescue's section and category. The tab then
                               holds exactly those bank macros; see below.
@@ -487,6 +497,18 @@ local function tabPlaces(tab)
     return places
 end
 
+function Bank:TabPlaces(tab)
+    local places, seen = {}, {}
+    for _, place in ipairs(tabPlaces(tab)) do
+        local key = place.section .. "\n" .. (place.category or "")
+        if not seen[key] then
+            seen[key] = true
+            places[#places + 1] = { section = place.section, category = place.category }
+        end
+    end
+    return places
+end
+
 -- Of identical bank macros, the one from the places the tab is filled
 -- from, else the first.
 local function preferred(tab, ids)
@@ -529,6 +551,16 @@ function Bank:SlotsOf(id)
     return slots
 end
 
+function Bank:SlotsLinkedTo(id)
+    local slots = {}
+    for _, index in ipairs(self:SlotsOf(id)) do
+        if self:LinkOf(Macros.Get(index)) == id then
+            slots[#slots + 1] = index
+        end
+    end
+    return slots
+end
+
 --[[ Changes that reach the slots ]]
 
 function Bank:Update(id, name, icon, text)
@@ -542,8 +574,9 @@ function Bank:Update(id, name, icon, text)
         return nil, checkError
     end
     -- The linked slots, by what they hold now: writing one moves the others.
+    -- A slot linked to an identical copy elsewhere keeps that copy.
     local linked = {}
-    for _, index in ipairs(self:SlotsOf(id)) do
+    for _, index in ipairs(self:SlotsLinkedTo(id)) do
         local macro = Macros.Get(index)
         linked[#linked + 1] = { tab = macro.tab, name = macro.name, body = macro.body }
     end
@@ -822,6 +855,78 @@ function Bank:Load(id, tab)
         end
     end
     return createSlot(id, record, tab)
+end
+
+-- The action buttons (the active talent group's) that hold slot `index`.
+local function buttonsOf(index)
+    local buttons = {}
+    for slot = 1, GetActionInfo and 120 or 0 do
+        local kind, at = GetActionInfo(slot)
+        if kind == "macro" and at == index then
+            buttons[#buttons + 1] = slot
+        end
+    end
+    return buttons
+end
+
+function Bank:MoveSlot(index, tab, place, keep)
+    local macro = Macros.Get(index)
+    if not macro then
+        return nil, "That macro no longer exists."
+    end
+    if macro.tab == tab then
+        return index
+    end
+    if addon:IsInCombat() then
+        return nil, COMBAT_ERROR
+    end
+    local used, max = Macros.Count(tab)
+    if used >= max then
+        return nil, "No free " .. Macros.TAB_NAMES[tab]:lower() .. " macro slots."
+    end
+    local id = self:LinkOf(macro)
+    local body = macro.body
+    if id and place then
+        local placed, placeError = checkPlace(place.section, place.category)
+        if not placed then
+            return nil, placeError
+        end
+        if keep then
+            local copied, copyError = copyInto(id, place.section, place.category)
+            if not copied then
+                return nil, copyError
+            end
+            body = slotBody(copied, db().macros[copied])
+        else
+            self:Move(id, place.section, place.category)
+        end
+    end
+    local buttons = buttonsOf(index)
+    local created = CreateMacro(macro.name, Macros.IconIndex(macro.icon or Macros.DEFAULT_ICON), body,
+        tab == "character" and 1 or nil)
+    if not created then
+        return nil, "Could not create the macro."
+    end
+    local now = Macros.Find(tab, macro.name, body, created) or created
+    if PickupMacro and PlaceAction then
+        for _, slot in ipairs(buttons) do
+            PickupMacro(now)
+            PlaceAction(slot)
+            if ClearCursor then
+                ClearCursor() -- the old one
+            end
+        end
+    end
+    if not keep then
+        -- (not Macros:Delete: a long macro's button is the new slot's too)
+        local old = Macros.Find(macro.tab, macro.name, macro.body, macro.index)
+        if old then
+            DeleteMacro(old)
+        end
+        now = Macros.Find(tab, macro.name, body, now) or now
+    end
+    changed()
+    return now
 end
 
 -- Where FillTab saves a tab's stray macros: the place given while its

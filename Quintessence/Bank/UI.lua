@@ -157,7 +157,7 @@ Dialog:Register("QMB_DISCARD_CHANGES", {
 
 Dialog:Register("QMB_DELETE_MACRO", {
     title = "Delete macro",
-    text = "Delete macro '%s'? This cannot be undone.",
+    text = "%s", -- DeleteSelected words it: a banked macro's copy stays
     owner = bankWindow,
     buttons = {
         {
@@ -171,6 +171,19 @@ Dialog:Register("QMB_DELETE_MACRO", {
     },
     -- Enter never deletes: it presses Cancel.
     default = 2,
+})
+
+Dialog:Register("QMB_MOVE_MACRO", {
+    title = "Move macro",
+    text = "%s", -- DropMacro words it: the tab, and where its bank macro goes
+    hint = "Copy keeps it in this tab too, its bank macro copied there.",
+    owner = bankWindow,
+    buttons = {
+        { text = "Move", action = function(_, data) BankUI:MoveSlotTo(data.index, data.tab, data.place) end },
+        { text = "Copy", action = function(_, data) BankUI:MoveSlotTo(data.index, data.tab, data.place, true) end },
+        cancelButton(),
+    },
+    default = 1,
 })
 
 Dialog:Register("QMB_DELETE_BANK_MACRO", {
@@ -368,6 +381,24 @@ Dialog:Register("QMB_RENAME_LOADOUT", {
     },
 })
 
+Dialog:Register("QMB_REVERT_BARS", {
+    title = "Revert the bars",
+    text = "%s", -- the Action bars rows word it: the group and when it was saved
+    owner = loadoutOwner,
+    buttons = {
+        {
+            text = "Revert",
+            style = "red",
+            action = function(_, data)
+                local _, summary = addon.Loadouts:RevertToCopy(data.name)
+                addon:Print(summary)
+            end,
+        },
+        cancelButton(),
+    },
+    default = 2,
+})
+
 Dialog:Register("QMB_DELETE_LOADOUT", {
     title = "Delete loadout",
     text = "Delete loadout '%s'? Its categories and macros stay in the bank.",
@@ -435,12 +466,29 @@ local function showTooltip(cell)
     if record then
         tooltip:AddLine("In the bank: " .. placeName(record), unpack(Theme.colors.caption))
     end
-    tooltip:AddLine("Drag it onto an action bar.", unpack(Theme.colors.dim))
+    tooltip:AddLine("Drag it onto an action bar, or onto the other tab.", unpack(Theme.colors.dim))
     tooltip:Show()
 end
 
+-- A macro let go over a slot of the other tab moves there.
+local function Cell_OnReceiveDrag(cell)
+    if not GetCursorInfo then
+        return
+    end
+    local kind, index = GetCursorInfo()
+    if kind ~= "macro" or not cell.tab then
+        return
+    end
+    if ClearCursor then
+        ClearCursor()
+    end
+    BankUI:DropMacro(index, cell.tab)
+end
+
 local function Cell_OnClick(cell)
-    if cell.index then
+    if GetCursorInfo and GetCursorInfo() == "macro" then
+        Cell_OnReceiveDrag(cell)
+    elseif cell.index then
         BankUI:ClickSlot(cell.index)
     elseif cell.tab then
         BankUI:NewIn(cell.tab)
@@ -473,6 +521,7 @@ local function createCell(parent)
     cell:RegisterForDrag("LeftButton")
     cell:SetScript("OnClick", Cell_OnClick)
     cell:SetScript("OnDragStart", Cell_OnDragStart)
+    cell:SetScript("OnReceiveDrag", Cell_OnReceiveDrag)
     cell:SetScript("OnEnter", Cell_OnEnter)
     cell:SetScript("OnLeave", Cell_OnLeave)
     Theme.CreatePanel(cell, "BORDER")
@@ -1175,8 +1224,11 @@ function BankUI:UpdateEditorState()
     if record and self.selected then
         self.linkLine:SetText(CAPTION_COLOR .. "In the bank: " .. placeName(record) .. "|r")
     elseif record then
+        local held = Bank:SlotsOf(self.bankId)[1]
+        local copy = held and Bank:Get(Bank:LinkOf(Macros.Get(held)))
         self.linkLine:SetText(CAPTION_COLOR .. placeName(record) .. "|r" .. DIM_COLOR
-            .. "  (not in a slot of this character)|r")
+            .. (copy and "  (its slot holds the copy in " .. placeName(copy) .. ")|r"
+                or "  (not in a slot of this character)|r"))
     elseif self.selected then
         self.linkLine:SetText(DIM_COLOR .. "Not in the bank.|r")
     else
@@ -1230,7 +1282,8 @@ function BankUI:Load(index)
 end
 
 -- Fills the editor from a bank macro; its linked slot (the shown tab's
--- first, else the other tab's) is selected with it.
+-- first, else the other tab's) is selected with it. A slot linked to an
+-- identical copy in another category is not its.
 function BankUI:LoadBank(id)
     local record = Bank:Get(id)
     if not record then
@@ -1238,7 +1291,7 @@ function BankUI:LoadBank(id)
         return
     end
     local slot
-    for _, index in ipairs(Bank:SlotsOf(id)) do
+    for _, index in ipairs(Bank:SlotsLinkedTo(id)) do
         if not slot or (Macros.TabOf(index) == self.tab and Macros.TabOf(slot) ~= self.tab) then
             slot = index
         end
@@ -1421,8 +1474,14 @@ function BankUI:DeleteSelected()
     if not self.selected then
         return
     end
-    Dialog:Show("QMB_DELETE_MACRO", self.identity.name, { tab = self.tab, name = self.identity.name,
-        body = self.identity.body, index = self.selected })
+    local name = self.identity.name
+    local record = self.bankId and Bank:Get(self.bankId)
+    local text = record
+        and "Delete macro '" .. name .. "' from this tab? Its copy in the bank (" .. placeName(record)
+            .. ") stays."
+        or "Delete macro '" .. name .. "'? It is not in the bank: this cannot be undone."
+    Dialog:Show("QMB_DELETE_MACRO", text, { tab = self.tab, name = name,
+        body = self.identity.body, index = self.selected, kept = record and placeName(record) })
 end
 
 -- data: the macro the popup was opened for (found again: the slots may
@@ -1445,7 +1504,8 @@ function BankUI:DeleteConfirmed(data)
     local first = index - (index - 1) % (MAX_ACCOUNT_MACROS or 36)
     self.tab = data.tab
     self:Load(used > 0 and math.min(index, first + used - 1) or nil)
-    self:SetStatus("Deleted '" .. data.name .. "'.", OK_COLOR)
+    self:SetStatus("Deleted '" .. data.name .. "'." .. (data.kept and " Still in the bank: " .. data.kept .. "." or ""),
+        OK_COLOR)
 end
 
 -- Reset in the picker gives the question mark: the icon the client
@@ -1654,7 +1714,7 @@ function BankUI:PickIcon()
     addon.IconPicker:Open(self.pendingIcon or self.cleanIcon, function(icon)
         self.pendingIcon = icon or Macros.DEFAULT_ICON
         self:EditorChanged()
-    end, self.window.frame)
+    end, self.window.frame, true)
 end
 
 --[[ Bank and slots ]]
@@ -1676,7 +1736,12 @@ function BankUI:SaveToBank(category)
         self:SetStatus(result, ERROR_COLOR)
         return
     end
-    self:LoadBank(id)
+    -- A copy the tab doesn't prefer leaves the slot to the one it holds.
+    if Bank:SlotsLinkedTo(id)[1] then
+        self:LoadBank(id)
+    else
+        self:Load(self.selected)
+    end
     local record = Bank:Get(id)
     if result == "linked" then
         self:SetStatus("Already in the bank: " .. placeName(record) .. ".", NOTE_COLOR)
@@ -1716,6 +1781,69 @@ function BankUI:LoadInto(id, tab)
     end
     self:Load(index)
     self:SetStatus("Loaded into " .. tabName(tab) .. ".", OK_COLOR)
+end
+
+-- A slot dropped on the other tab. Its bank macro has to be in a place
+-- that tab is filled from, or the next fill takes it out again: the tab's
+-- places are offered (a menu when there are several), then Move or Copy.
+-- One already there, or a tab filled from nothing, just moves.
+function BankUI:DropMacro(index, tab)
+    local macro = Macros.Get(index)
+    if not macro or macro.tab == tab then
+        return
+    end
+    if addon:IsInCombat() then
+        self:SetStatus("Macros can't be changed in combat.", ERROR_COLOR)
+        return
+    end
+    local id = Bank:LinkOf(macro)
+    local places = id and Bank:TabPlaces(tab) or {}
+    for _, place in ipairs(places) do
+        if Bank:HeldIn(macro, place.section, place.category) then
+            places = {}
+            break
+        end
+    end
+    self:Guard(function()
+        -- (a save may have moved it)
+        index = Macros.Find(macro.tab, macro.name, macro.body, index) or index
+        if #places == 0 then
+            self:MoveSlotTo(index, tab)
+            return
+        end
+        local function ask(place)
+            Dialog:Show("QMB_MOVE_MACRO", "Move '" .. macro.name .. "' to the " .. tabName(tab)
+                .. " tab? Its bank macro goes from " .. placeName(Bank:Get(id)) .. " to "
+                .. placeName(place) .. ", which the tab is loaded from.",
+                { index = index, tab = tab, place = place })
+        end
+        if #places == 1 then
+            ask(places[1])
+            return
+        end
+        local items = {}
+        for _, place in ipairs(places) do
+            items[#items + 1] = { text = placeName(place), func = function() ask(place) end }
+        end
+        Menu:Open(items, nil, { owner = bankWindow() })
+    end)
+end
+
+function BankUI:MoveSlotTo(index, tab, place, keep)
+    local macro = Macros.Get(index)
+    if not macro then
+        return
+    end
+    self.busy = true
+    local now, moveError = Bank:MoveSlot(index, tab, place, keep)
+    self.busy = false
+    if not now then
+        self:SetStatus(moveError, ERROR_COLOR)
+        return
+    end
+    self:Load(now)
+    self:SetStatus((keep and "Copied '" or "Moved '") .. macro.name .. "' to " .. tabName(tab)
+        .. (place and "; in the bank: " .. placeName(place) or "") .. ".", OK_COLOR)
 end
 
 -- The tab then holds the category (Store.lua: FillTab).
@@ -1970,6 +2098,29 @@ local function useName(use)
     return table.concat(parts, ", ")
 end
 
+-- A loadout's rules together: "SPEC: Combat or Assassination and
+-- TALENT: Blade Flurry".
+local function rulesName(rules)
+    local trees, talents, seen = {}, {}, {}
+    for _, rule in ipairs(rules) do
+        if rule.tree and not seen[rule.tree] then
+            seen[rule.tree] = true
+            trees[#trees + 1] = specName(rule.tree)
+        end
+        if rule.talent then
+            talents[#talents + 1] = "TALENT: " .. rule.talent
+        end
+    end
+    local parts = {}
+    if #trees > 0 then
+        parts[1] = "SPEC: " .. table.concat(trees, " or ")
+    end
+    for _, talent in ipairs(talents) do
+        parts[#parts + 1] = talent
+    end
+    return table.concat(parts, " and ")
+end
+
 -- For the settings popup (Settings.lua).
 BankUI.SectionLabel, BankUI.PlaceName, BankUI.SpecName, BankUI.RuleName = sectionLabel, placeName, specName, useName
 
@@ -2013,9 +2164,16 @@ function BankUI:RefreshLoadouts()
         self.loadoutInfo:SetText(DIM_COLOR .. "Settings: a new loadout from what the tabs were last loaded from.|r")
         return
     end
-    local uses = {}
+    local uses, rules = {}, {}
     for _, use in ipairs(Loadouts:UsesOf(self.loadout)) do
-        uses[#uses + 1] = useName(use)
+        if type(use) == "string" then
+            uses[#uses + 1] = useName(use)
+        else
+            rules[#rules + 1] = use
+        end
+    end
+    if #rules > 0 then
+        uses[#uses + 1] = rulesName(rules)
     end
     self.loadoutInfo:SetText(CAPTION_COLOR .. "General:|r " .. placeList(loadout.general) .. "     "
         .. CAPTION_COLOR .. "Character:|r " .. placeList(loadout.character) .. "\n"
@@ -2099,8 +2257,23 @@ SlashCmdList.QUINTESSENCEBANK = function(input)
     elseif command == "keys" then
         addon.Keys:Command(rest)
     elseif command == "bars" then
-        if Macros.db then
-            for _, line in ipairs(addon.Loadouts:BarsReport()) do
+        local Loadouts = addon.Loadouts
+        local action = string.lower(rest or "")
+        if not Macros.db then
+            return
+        elseif action == "save" or action == "revert" then
+            local name = Bank:Character().loadout
+            local _, summary
+            if not Loadouts:Get(name) then
+                summary = "No loadout in use."
+            elseif action == "save" then
+                _, summary = Loadouts:SaveCopy(name)
+            else
+                _, summary = Loadouts:RevertToCopy(name)
+            end
+            addon:Print(summary)
+        else
+            for _, line in ipairs(Loadouts:BarsReport()) do
                 addon:Print(line)
             end
         end
@@ -2109,7 +2282,7 @@ SlashCmdList.QUINTESSENCEBANK = function(input)
             .. " /qmb takeover on | off (whether /macro opens the Macro Bank),"
             .. " /qmb import (copy MacroBank's macros into the bank),"
             .. " /qmb load <loadout> (apply a loadout; no name: list them),"
-            .. " /qmb bars (what the bank sees on the action bars),"
+            .. " /qmb bars (what the bank sees on the action bars; save | revert: the loadout's saved copy),"
             .. " /qmb keys (key bindings: /qmb keys help).")
     end
 end

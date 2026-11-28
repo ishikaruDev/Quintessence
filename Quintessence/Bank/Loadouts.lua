@@ -31,9 +31,15 @@ character uses is its own, in QuintessenceBankDB.characters["Name-Realm"]
                               it; put back after it is applied. With none
                               of its own for the group, it starts from the
                               class's other character that saved this
-                              loadout's bars: a max-level one first, then
-                              the same race, then the same realm, then the
-                              latest saved
+                              loadout's bars (its saved copy if it has
+                              one): a max-level one first, then the same
+                              race, then the same realm, then the latest
+                              saved
+  barsCopy[loadout][group] = { saved = time(), buttons = { [slot] = entry } }
+                              the bars saved by hand: kept as they are
+                              while the record above follows the buttons;
+                              reverting puts them back and makes them the
+                              record again
   awaiting[loadout][group] = { [slot] = entry } what couldn't be put back
                               (a spell not learned yet, an item not in the
                               bags, Shadowmeld on a human): its button
@@ -55,9 +61,12 @@ character uses is its own, in QuintessenceBankDB.characters["Name-Realm"]
 The talent rules are the class's, shared by its characters (a new rogue
 picks its loadout by its talents with nothing to set up): QuintessenceBankDB.rules[class] = { { tree, talent, loadout }... },
 tree a PLAYER_SPEC ("SUBTLETY"), talent a talent's name that must have
-points; either may be left out. The first rule that matches wins; one with
-a talent goes before the tree-only ones, so a talent tells two specs of
-one tree apart. Each character's own rules of before were moved in.
+points; either may be left out. A loadout's rules add up: it fits when the
+spec is one of its trees (if it has any) and every one of its talents has
+points. Of the loadouts that fit, the one this character applied last
+wins; until it picks one, the one with the most conditions (a tree counts
+once, each talent once), so a talent tells two specs of one tree apart.
+Each character's own rules of before were moved in.
 
   Loadouts:Names(), :Get(name), :Rules()
   Loadouts:Save(name, general, character) -> name, or nil and the error
@@ -73,8 +82,8 @@ one tree apart. Each character's own rules of before were moved in.
   Loadouts:UsesOf(name)       -> how this character uses it (the class's
                               rules included): { "login",
                               "primary", rule... }
-  Loadouts:Candidates()       -> the loadouts the talents fit now (the
-                              key-talent rules' if any, else the trees')
+  Loadouts:Candidates()       -> the loadouts the talents fit now, the
+                              one with the most conditions first
   Loadouts:Rivals(name)       -> the others, when name is one of several
   Loadouts:Choose()           -> the loadout to use, and why ("rule" |
                               "picked" (of several that fit, the one this
@@ -92,6 +101,12 @@ one tree apart. Each character's own rules of before were moved in.
                               none yet
   Loadouts:Apply(name)        -> true, the summary; or nil and the error.
                               In combat it waits for the combat's end.
+  Loadouts:Copy(name, group)  -> this character's saved copy of its bars
+                              (group nil: the active one), or nil
+  Loadouts:CanCopy(name)      -> true, or nil and why not: only the
+                              loadout in use, its bars followed now
+  Loadouts:SaveCopy(name), :RevertToCopy(name) -> true, the summary; or
+                              nil and the error
 
 When the talents change it waits until they settle (SETTLE_SECONDS with no
 change: spending points changes them on every click); then, if they really
@@ -350,7 +365,7 @@ function Loadouts:Rename(oldName, newName)
         if character.bars and character.bars[oldName] then
             character.bars[checked], character.bars[oldName] = character.bars[oldName], nil
         end
-        for _, key in ipairs({ "barsSaved", "awaiting", "gear" }) do
+        for _, key in ipairs({ "barsSaved", "barsCopy", "awaiting", "gear" }) do
             local byName = character[key]
             if byName then
                 byName[checked], byName[oldName] = byName[oldName], nil
@@ -377,7 +392,7 @@ function Loadouts:Delete(name)
         if character.bars then
             character.bars[name] = nil
         end
-        for _, key in ipairs({ "barsSaved", "awaiting", "gear" }) do
+        for _, key in ipairs({ "barsSaved", "barsCopy", "awaiting", "gear" }) do
             if character[key] then
                 character[key][name] = nil
             end
@@ -495,28 +510,65 @@ local function playerSpec()
     return addon.State and addon.State.values.PLAYER_SPEC or nil
 end
 
-local function ruleMatches(rule)
-    if not (rule.tree or rule.talent) then
-        return false
-    end
-    if rule.tree and rule.tree ~= playerSpec() then
-        return false
-    end
-    return not rule.talent or hasTalent(rule.talent)
-end
-
--- The loadouts the talents fit now: those of the matching rules with a
--- key talent if any match, else those of the matching tree-only ones.
-function Loadouts:Candidates()
-    local byTalent, byTree, seen = {}, {}, {}
+-- Each loadout's conditions from its rules, in the rules' order: { name,
+-- trees = { [tree] = true } or nil, talents = { name... } }.
+local function conditions()
+    local list, byName = {}, {}
     for _, rule in ipairs(rules()) do
-        if rule.loadout and mine()[rule.loadout] and not seen[rule.loadout] and ruleMatches(rule) then
-            seen[rule.loadout] = true
-            local list = rule.talent and byTalent or byTree
-            list[#list + 1] = rule.loadout
+        local name = rule.loadout
+        if name and mine()[name] and (rule.tree or rule.talent) then
+            local entry = byName[name]
+            if not entry then
+                entry = { name = name, talents = {} }
+                byName[name] = entry
+                list[#list + 1] = entry
+            end
+            if rule.tree then
+                entry.trees = entry.trees or {}
+                entry.trees[rule.tree] = true
+            end
+            if rule.talent then
+                entry.talents[#entry.talents + 1] = rule.talent
+            end
         end
     end
-    return #byTalent > 0 and byTalent or byTree
+    return list
+end
+
+local function fits(entry)
+    if entry.trees and not entry.trees[playerSpec() or ""] then
+        return false
+    end
+    for _, talent in ipairs(entry.talents) do
+        if not hasTalent(talent) then
+            return false
+        end
+    end
+    return true
+end
+
+-- The loadouts the talents fit now: the most conditions first, then in
+-- the rules' order.
+function Loadouts:Candidates()
+    local fitting = {}
+    for order, entry in ipairs(conditions()) do
+        if fits(entry) then
+            entry.order = order
+            entry.count = (entry.trees and 1 or 0) + #entry.talents
+            fitting[#fitting + 1] = entry
+        end
+    end
+    table.sort(fitting, function(a, b)
+        if a.count ~= b.count then
+            return a.count > b.count
+        end
+        return a.order < b.order
+    end)
+    local names = {}
+    for index, entry in ipairs(fitting) do
+        names[index] = entry.name
+    end
+    return names
 end
 
 -- Several loadouts fitting the same talents (two rogues on SPEC: Combat,
@@ -857,54 +909,83 @@ local function better(a, b)
     return false
 end
 
--- A classmate's record of `name` to start from (and whose it is): of the
--- same talent group if it has one, else its other.
+-- A record's copy: its entries' tables copied too.
+local function copyRecord(entries)
+    local copy = {}
+    for slot, entry in pairs(entries or {}) do
+        if type(entry) == "table" then
+            local inner = {}
+            for key, value in pairs(entry) do
+                inner[key] = value
+            end
+            entry = inner
+        end
+        copy[slot] = entry
+    end
+    return copy
+end
+
+-- A character's bars of `name` to start another from: its saved copy of
+-- the group, else its record of it; then the other group's the same way.
+-- -> the entries, and whether they are a saved copy.
+local function startingBars(character, name, group)
+    local byGroup = character.bars and character.bars[name]
+    local _, first = next(type(byGroup) == "table" and byGroup or {})
+    if type(first) ~= "table" then
+        byGroup = nil -- (none, or the first version's)
+    end
+    local copies = character.barsCopy and character.barsCopy[name]
+    for _, each in ipairs({ group, group == 1 and 2 or 1 }) do
+        local copy = copies and copies[each]
+        if copy and copy.buttons then
+            return copy.buttons, true
+        end
+        if byGroup and byGroup[each] then
+            return byGroup[each], false
+        end
+    end
+    return nil
+end
+
+-- A classmate's bars of `name` to start from, whose they are, and whether
+-- they are its saved copy.
 local function classmateBars(name)
     local me, myKey, group = Bank:Character(), Bank.CharacterKey(), talentGroup()
     noteCharacter(me)
-    local best, bestRank, owner
+    local best, bestRank, owner, bestCopy
     for key, character in pairs(db().characters) do
-        local byGroup = character ~= me and character.class == me.class and character.bars
-            and character.bars[name]
-        local _, first = next(type(byGroup) == "table" and byGroup or {})
-        if type(first) == "table" then -- (not the first version's)
-            local record = byGroup[group] or byGroup[group == 1 and 2 or 1]
+        if character ~= me and character.class == me.class then
+            local record, isCopy = startingBars(character, name, group)
             local score = rank(name, character, key, me, myKey)
             if record and (not best or better(score, bestRank)) then
-                best, bestRank, owner = record, score, character
+                best, bestRank, owner, bestCopy = record, score, character, isCopy
             end
         end
     end
-    return best, owner
+    return best, owner, bestCopy
 end
 
 -- With no record of its own for the active group, `name` starts from a
--- classmate's (copied) -> true when it did.
+-- classmate's (copied) -> true when it did, and whether from its saved
+-- copy.
 function Loadouts:SeedBars(name)
     if barsOf(name) or not self:SeedOn() then
         return false
     end
-    local from, owner = classmateBars(name)
+    local from, owner, isCopy = classmateBars(name)
     if not from then
         return false
     end
     -- Another race's racial is never this one's (Shadowmeld on a human): an empty button, not one waiting for it.
     local otherRace = owner.race ~= Bank:Character().race
     local bars = barsOf(name, true)
-    for slot, entry in pairs(from) do
+    for slot, entry in pairs(copyRecord(from)) do
         if otherRace and type(entry) == "table" and entry[1] == "spell" and entry[3] == RACIAL then
             entry = false
         end
-        if type(entry) == "table" then
-            local copy = {}
-            for key, value in pairs(entry) do
-                copy[key] = value
-            end
-            entry = copy
-        end
         bars[slot] = entry
     end
-    return true
+    return true, isCopy
 end
 
 function Loadouts:SaveCurrentBars()
@@ -1346,9 +1427,9 @@ function Loadouts:Apply(name)
     character.loadout = name
     rememberPick(name)
     self.live, self.group, self.loggingIn = true, talentGroup(), false
-    local seeded, known, restored, failed = false, nil, 0, {}
+    local seeded, seededCopy, known, restored, failed = false, false, nil, 0, {}
     if self:BarsOn() then
-        seeded = self:SeedBars(name)
+        seeded, seededCopy = self:SeedBars(name)
         known = copyEntries(awaitingOf(name))
         restored, failed = self:RestoreBars(name)
     end
@@ -1368,7 +1449,7 @@ function Loadouts:Apply(name)
         .. "."
     if seeded then
         summary = summary .. " Its bars start from another " .. (UnitClass and UnitClass("player") or "character")
-            .. "'s."
+            .. "'s" .. (seededCopy and " saved copy." or ".")
     end
     if restored > 0 then
         summary = summary .. " " .. restored .. (restored == 1 and " button" or " buttons") .. " put back."
@@ -1610,6 +1691,110 @@ function Loadouts:Settled()
             end
         end
     end
+end
+
+--[[ A saved copy of the bars ]]
+
+local function copiesOf(name, create)
+    local character = Bank:Character()
+    if not character.barsCopy and create then
+        character.barsCopy = {}
+    end
+    local byName = character.barsCopy
+    if byName and not byName[name] and create then
+        byName[name] = {}
+    end
+    return byName and byName[name]
+end
+
+function Loadouts:Copy(name, group)
+    local copies = copiesOf(name)
+    local copy = copies and copies[group or talentGroup()]
+    return type(copy) == "table" and copy.buttons and copy or nil
+end
+
+-- The buttons a copy fills (an empty one isn't counted).
+function Loadouts.CopyCount(copy)
+    local count = 0
+    for _, entry in pairs(copy and copy.buttons or {}) do
+        if entry ~= false then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+-- "27 Nov 14:32"
+function Loadouts.SavedWhen(copy)
+    return date and date("%d %b %H:%M", copy.saved) or tostring(copy.saved)
+end
+
+-- The buttons on screen are the loadout's only while it is in use and
+-- they are followed (not while the talents settle, nor at login before
+-- anything is applied).
+function Loadouts:CanCopy(name)
+    if not self:Get(name) then
+        return nil, "Loadout not found."
+    elseif not self:BarsOn() then
+        return nil, "The bars aren't put back: switched off in the Bank tab."
+    elseif Bank:Character().loadout ~= name or not self:CanRecord() then
+        return nil, "Apply it to save or revert its bars."
+    end
+    return true
+end
+
+-- The active group's bars, read now, as `name`'s saved copy (replacing
+-- the one before).
+function Loadouts:SaveCopy(name)
+    local can, why = self:CanCopy(name)
+    if not can then
+        return nil, why
+    end
+    self:SaveBars(name)
+    local copy = { saved = time and time() or 0, buttons = copyRecord(barsOf(name)) }
+    copiesOf(name, true)[talentGroup()] = copy
+    changed()
+    local count = self.CopyCount(copy)
+    return true, "Loadout '" .. name .. "': its bars saved as a copy (talent group " .. talentGroup() .. ", "
+        .. count .. (count == 1 and " button" or " buttons") .. ")."
+end
+
+-- The active group's bars put back as the saved copy has them; the copy
+-- becomes the record. What can't go back yet waits, as after an apply.
+function Loadouts:RevertToCopy(name)
+    local can, why = self:CanCopy(name)
+    if not can then
+        return nil, why
+    end
+    if addon:IsInCombat() then
+        return nil, "In combat: the bars can't change until it ends."
+    end
+    local copy = self:Copy(name)
+    if not copy then
+        return nil, "No saved copy of its bars for talent group " .. talentGroup() .. "."
+    end
+    local bars = barsOf(name, true)
+    for slot in pairs(bars) do
+        bars[slot] = nil
+    end
+    for slot, entry in pairs(copyRecord(copy.buttons)) do
+        bars[slot] = entry
+    end
+    self.waiting = nil
+    self.applying = true
+    local known = copyEntries(awaitingOf(name))
+    local restored, failed = self:RestoreBars(name)
+    if next(failed) then
+        self.retry = { name = name, failed = failed, known = known }
+        retryTimer.elapsed = 0
+        retryTimer:Show()
+    else
+        setAwaiting(name, {})
+        self.applying = false
+    end
+    changed()
+    return true, "Loadout '" .. name .. "': its bars put back as saved on " .. self.SavedWhen(copy) .. ", "
+        .. restored .. (restored == 1 and " button" or " buttons") .. " changed."
 end
 
 -- The current loadout's bars for the active group, without loading its
