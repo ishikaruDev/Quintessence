@@ -68,7 +68,7 @@ local EMPTY_H = 44
 
 local LIST_TOP = Theme.SECTION_TAB_HEIGHT + 12
 local GAP = 10
-local NOTE_H = 26               -- two lines of GameFontHighlightSmall
+local NOTE_H = 26               -- two lines of QuintessenceFontHighlightSmall
 local BUTTON_WIDTH = 88
 local BUTTON_HEIGHT = 24
 
@@ -136,7 +136,7 @@ function KeyList:CreateEntryRow()
     cap:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -math.floor((PLATE_H - CAP_H) / 2))
     Theme.CreateSlice(cap, "BACKGROUND"):SetPiece("keylist-cap")
     row.cap = cap
-    local key = cap:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    local key = cap:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     -- on the cap's face, above its thicker lower bevel; dark, as engraved
     key:SetPoint("LEFT", cap, "LEFT", 4, 1)
     key:SetPoint("RIGHT", cap, "RIGHT", -4, 1)
@@ -153,7 +153,7 @@ function KeyList:CreateEntryRow()
     row.plate = Theme.CreateSlice(plateFrame, "BACKGROUND")
     row.plate:SetPiece("keylist-row")
     row.plateFrame = plateFrame
-    local name = plateFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local name = plateFrame:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
     name:SetPoint("LEFT", plateFrame, "LEFT", 14, 0)
     name:SetPoint("RIGHT", plateFrame, "RIGHT", -14, 0)
     name:SetHeight(12)
@@ -164,7 +164,7 @@ function KeyList:CreateEntryRow()
     row.name = name
 
     -- Its level and what it's doing here, under the plate.
-    local caption = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local caption = row:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
     caption:SetPoint("TOPLEFT", plateFrame, "BOTTOMLEFT", 14, -2)
     caption:SetPoint("RIGHT", row, "RIGHT", 0, 0)
     caption:SetHeight(CAPTION_H - 2)
@@ -194,7 +194,7 @@ end
 function KeyList:CreateHeadingRow()
     local row = CreateFrame("Frame", nil, self.frame)
     row:SetHeight(HEADING_H)
-    local text = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    local text = row:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormal")
     text:SetPoint("LEFT", row, "LEFT", 0, 0)
     text:SetTextColor(unpack(Theme.colors.title))
     row.heading = text
@@ -272,7 +272,7 @@ function KeyList:Build()
 
     self.entryPool, self.headingPool, self.rows = {}, {}, {}
 
-    local empty = texts:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local empty = texts:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
     empty:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -(LIST_TOP + 4))
     empty:SetWidth(WIDTH - 2 * PAD)
     empty:SetJustifyH("LEFT")
@@ -282,7 +282,7 @@ function KeyList:Build()
     empty:Hide()
     self.emptyText = empty
 
-    local note = texts:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local note = texts:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
     note:SetWidth(WIDTH - 2 * PAD - BUTTON_WIDTH - 12)
     note:SetJustifyH("LEFT")
     note:SetJustifyV("TOP")
@@ -290,7 +290,7 @@ function KeyList:Build()
     note:SetText("On one key the most specific wins: your spec's, then your class's, then everyone's.")
     self.noteText = note
 
-    local measure = texts:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    local measure = texts:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     measure:Hide()
     self.measure = measure
 
@@ -372,9 +372,9 @@ function KeyList:PaintRow(row)
     if entry.problem then
         row.name:SetTextColor(1, 0.38, 0.38)
     elseif entry.inEffect then
-        row.name:SetTextColor(1, 1, 1)
+        row.name:SetTextColor(unpack(Theme.colors.text))
     else
-        row.name:SetTextColor(0.6, 0.6, 0.6)
+        row.name:SetTextColor(Theme.Shade(0.6))
     end
 end
 

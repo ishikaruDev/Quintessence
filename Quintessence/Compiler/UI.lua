@@ -49,6 +49,18 @@ local REFRESH_INTERVAL = 0.1
 local EXPLAIN_MAX_FORMS = 25
 local EXPLAIN_MAX_EXPRESSION = 70
 
+local TEXT_COLOR = Theme.ShadeCode(1)
+local DIM_COLOR = Theme.ShadeCode(0.5)
+
+-- An AceGUI Label (or `kind`, an InteractiveLabel) in the labels' font:
+-- AceGUI puts GameFontHighlightSmall back on every label it hands out.
+local function CreateLabel(kind)
+    local label = AceGUI:Create(kind or "Label")
+    label:SetFontObject(QuintessenceFontHighlightSmall)
+    label:SetColor(unpack(Theme.colors.text)) -- AceGUI resets it to white
+    return label
+end
+
 -- Source tabs (§13.2): "All" shows the whole template; once it has modes,
 -- "Base" (everything before the first #MODE) and one tab per mode appear.
 local TAB_ALL = "ALL"
@@ -139,7 +151,7 @@ end
 
 local function classLabel(class)
     if class == "GENERAL" then
-        return "|cffffffffGeneral|r"
+        return TEXT_COLOR .. "General|r"
     end
     local color = RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
     local name = className(class)
@@ -579,7 +591,6 @@ local ERROR_COLOR = "|cffff4040"
 local WARN_COLOR = "|cffffcc00"
 local NOTE_COLOR = "|cffffff80"
 local OK_COLOR = "|cff80ff80"
-local DIM_COLOR = "|cff808080"
 
 --[[-----------------------------------------------------------------------------
 Popups (Popups.lua): WMC's own modal dialog and context menu, not
@@ -802,14 +813,14 @@ function UI:OpenModeMenu(anchor)
     local items = {}
     for _, preset in ipairs(MODE_PRESETS) do
         table.insert(items, {
-            text = preset.name .. "  |cff808080" .. preset.condition .. "|r",
+            text = preset.name .. "  " .. DIM_COLOR .. preset.condition .. "|r",
             func = function()
                 UI:AddMode(preset.name, preset.condition, preset.watch)
             end,
         })
     end
     table.insert(items, {
-        text = "Flag...  |cff808080FLAG=<NAME>, set with /qmc flag|r",
+        text = "Flag...  " .. DIM_COLOR .. "FLAG=<NAME>, set with /qmc flag|r",
         func = function()
             Dialog:Show("WMC_NEW_FLAG_MODE")
         end,
@@ -915,6 +926,7 @@ function UI:Initialize()
         -- A popup belongs to the window: closing it counts as Escape.
         Menu:Close()
         Dialog:Cancel()
+        self:SaveOnClose()
         addon.IconPicker:Cancel()
         addon.MuteDialog:Cancel()
         self:ClearPreviewAs()
@@ -1572,13 +1584,30 @@ function UI:AddMode(name, condition, watch)
     return candidate
 end
 
--- Runs continue() now, or -- when the editor has unsaved edits -- after the
--- unsaved-changes popup: Save (only if the save succeeds), Discard, or
--- Escape, which keeps editing and runs cancel() (e.g. to put a dropdown
--- back).
+-- Runs continue() now, or -- when the editor has unsaved edits -- after
+-- saving them (Bank:SaveOnLeave; a failed save stays on them, its error
+-- shown, and runs cancel()), or after the unsaved-changes popup: Save
+-- (only if the save succeeds), Discard, or Escape, which keeps editing and
+-- runs cancel() (e.g. to put a dropdown back).
 function UI:Guard(continue, cancel)
     if not self:IsEditorDirty() then
         continue()
+        return
+    end
+    if addon.Bank:SaveOnLeave() then
+        local name = self.nameBox:GetText() or ""
+        local saved, message = self:SaveSelected()
+        local compileError = saved and message
+        if not saved then
+            if cancel then
+                cancel()
+            end
+            return
+        end
+        continue()
+        if compileError then
+            addon:Print(name .. ": saved, but compilation failed: " .. compileError)
+        end
         return
     end
     self.guardContinue, self.guardCancel = continue, cancel
@@ -1590,6 +1619,23 @@ local function takeGuard(self)
     local continue, cancel = self.guardContinue, self.guardCancel
     self.guardContinue, self.guardCancel = nil, nil
     return continue, cancel
+end
+
+-- Closing saves the edits (Bank:SaveOnLeave). The window is already
+-- going: a failed save says so in chat, and the edits stay in the editor.
+function UI:SaveOnClose()
+    if not (self:IsEditorDirty() and addon.Bank:SaveOnLeave()) then
+        return
+    end
+    local name = self.nameBox:GetText() or ""
+    local saved, message = self:SaveSelected()
+    if not saved then
+        addon:Print("'" .. name .. "' was not saved: " .. tostring(message) .. " Its edits are still in the Compiler.")
+        return
+    end
+    if message then
+        addon:Print(name .. ": saved, but compilation failed: " .. message)
+    end
 end
 
 -- [Save]: save (Create for a draft); go on only if that worked. A failed
@@ -1648,11 +1694,11 @@ local function addTemplateRow(self, scope, name, record, indent)
     end
     row:SetText(disabled and (name .. " (off)") or name)
     if disabled then
-        row:SetTextColor(0.5, 0.5, 0.5)
+        row:SetTextColor(unpack(Theme.colors.disabled))
     elseif isDirty then
         row:SetTextColor(1, 1, 0.5)
     else
-        row:SetTextColor(1, 1, 1)
+        row:SetTextColor(unpack(Theme.colors.text))
     end
     row:SetRowBackground(addon.TemplateRowColor(scope, hasError, isSelected, disabled))
     row:SetSelected(isSelected)
@@ -1707,7 +1753,7 @@ local function addCategoryRow(self, scope, name, count, collapsed, forceOpen)
     row:SetFullWidth(true)
     row:SetRowIcon(false)
     if name then
-        row:SetText(name .. "  |cff808080(" .. count .. ")|r")
+        row:SetText(name .. "  " .. DIM_COLOR .. "(" .. count .. ")|r")
         row:SetTextColor(1, 0.82, 0)
         if forceOpen then
             row:SetExpanded(nil)
@@ -1724,8 +1770,8 @@ local function addCategoryRow(self, scope, name, count, collapsed, forceOpen)
             self:OpenCategoryMenu(name)
         end)
     else
-        row:SetText("Uncategorized" .. "  |cff808080(" .. count .. ")|r")
-        row:SetTextColor(0.7, 0.7, 0.7)
+        row:SetText("Uncategorized" .. "  " .. DIM_COLOR .. "(" .. count .. ")|r")
+        row:SetTextColor(Theme.Shade(0.7))
         row:SetExpanded(nil)
     end
     self.templateScroll:AddChild(row)
@@ -1845,7 +1891,7 @@ end
 -- selected scope's categories (alphabetical).
 function UI:BuildCategoryList()
     local list, order = {}, {}
-    list[NO_CATEGORY] = "|cff808080None|r"
+    list[NO_CATEGORY] = DIM_COLOR .. "None|r"
     table.insert(order, NO_CATEGORY)
     local categories = addon.db and addon.db.categories[self.selectedScope]
     for _, category in ipairs(categories and sortedKeys(categories) or {}) do
@@ -1966,7 +2012,7 @@ function UI:AdoptSaved(scope, name, record)
     self.cleanSource = record.source or ""
     self.enabledValue = record.enabled ~= false
     if self.heading then
-        self.heading:SetText(classLabel(scope) .. "  |cffffffff/|r  " .. name)
+        self.heading:SetText(classLabel(scope) .. "  " .. TEXT_COLOR .. "/|r  " .. name)
     end
     if self.saveButton then
         self.saveButton:SetText("Save")
@@ -2295,7 +2341,7 @@ function UI:DrawEditor(template)
     local heading = AceGUI:Create("WMC-Title")
     self.heading = heading
     heading:SetText(template.isDraft and ("New " .. classLabel(template.scope) .. " template")
-        or (classLabel(template.scope) .. "  |cffffffff/|r  " .. template.name))
+        or (classLabel(template.scope) .. "  " .. TEXT_COLOR .. "/|r  " .. template.name))
     heading:SetFullWidth(true)
     self.editor:AddChild(heading)
 
@@ -2500,7 +2546,7 @@ function UI:DrawEditor(template)
     anchorToBox(asBox, { modeButton, clearButton })
     self.previewAlignJob = { editBox = asBox, boxHeight = 24 }
     scheduleAlignment(self.alignJob, self.previewAlignJob)
-    local asNote = AceGUI:Create("Label")
+    local asNote = CreateLabel()
     asNote:SetFullWidth(true)
     asNote:SetText(" ")
     self.editor:AddChild(asNote)
@@ -2520,9 +2566,9 @@ function UI:DrawEditor(template)
     -- button's state and the output size), Forms (notes, then one row per
     -- #IF form), State (flags, pins, then the live state as label/value rows).
     local buttonSection = addSection(self.editor, "Button")
-    local status = AceGUI:Create("Label")
+    local status = CreateLabel()
     status:SetFullWidth(true)
-    status:SetColor(1, 1, 1)
+    status:SetColor(unpack(Theme.colors.text))
     status:SetText(" ")
     buttonSection:AddChild(status)
     self.status = status
@@ -2530,9 +2576,9 @@ function UI:DrawEditor(template)
     self.editor:AddChild(makeSpacer(SECTION_GAP))
     local formsSection = addSection(self.editor, "Forms")
     -- Simulation notes, warnings and which form won.
-    local explain = AceGUI:Create("Label")
+    local explain = CreateLabel()
     explain:SetFullWidth(true)
-    explain:SetColor(1, 1, 1)
+    explain:SetColor(unpack(Theme.colors.text))
     explain:SetText(" ")
     formsSection:AddChild(explain)
     self.explainLabel = explain
@@ -2597,7 +2643,7 @@ Rebuilt only when what it shows changes (the key below), never on every
 refresh, so a click is never swallowed by a redraw.
 -------------------------------------------------------------------------------]]
 local STATE_LABEL_WIDTH = 56
-local DIM = "|cff808080"
+local DIM = DIM_COLOR
 local PIN_STATUS_TEXT = { absent = " (not in group)", offline = " (offline)", active = "" }
 
 local function stateRow(parent)
@@ -2610,7 +2656,7 @@ local function stateRow(parent)
 end
 
 local function stateCaption(row, text)
-    local label = AceGUI:Create("Label")
+    local label = CreateLabel()
     label:SetText(text)
     label:SetWidth(STATE_LABEL_WIDTH)
     label:SetColor(unpack(Theme.colors.caption))
@@ -2644,7 +2690,7 @@ local function stateEntryGrid(section, caption, entries, emptyText)
     local row = stateRow(section)
     stateCaption(row, caption)
     if #entries == 0 then
-        local none = AceGUI:Create("Label")
+        local none = CreateLabel()
         none:SetText(DIM .. emptyText .. "|r")
         none:SetWidth(300)
         row:AddChild(none)
@@ -2653,7 +2699,7 @@ local function stateEntryGrid(section, caption, entries, emptyText)
     local cells = {}
     local widest = 0
     for index, entry in ipairs(entries) do
-        local label = AceGUI:Create("Label")
+        local label = CreateLabel()
         label:SetText(entry.text)
         local fontString = label.label
         if fontString and fontString.GetStringWidth then
@@ -2729,7 +2775,7 @@ function UI:RefreshStateSection()
     local flagRow = stateRow(section)
     stateCaption(flagRow, "Flags:")
     if #flags == 0 then
-        local none = AceGUI:Create("Label")
+        local none = CreateLabel()
         none:SetText(DIM .. "none yet (use FLAG=NAME in a template)|r")
         none:SetWidth(300)
         flagRow:AddChild(none)
@@ -2809,7 +2855,7 @@ end
 local FORM_COLUMN_WIDTHS = { line = 40, prio = 36, result = 60 }
 
 local function formCell(row, width)
-    local label = AceGUI:Create("Label")
+    local label = CreateLabel()
     label:SetWidth(width)
     row:AddChild(label)
     return label
@@ -2842,7 +2888,7 @@ function UI:RenderForms(rows, more)
             formCell(header, FORM_COLUMN_WIDTHS.line):SetText(DIM_COLOR .. "Line|r")
             formCell(header, FORM_COLUMN_WIDTHS.prio):SetText(DIM_COLOR .. "Prio|r")
             formCell(header, FORM_COLUMN_WIDTHS.result):SetText(DIM_COLOR .. "Result|r")
-            local conditionHeader = AceGUI:Create("Label")
+            local conditionHeader = CreateLabel()
             conditionHeader:SetRelativeWidth(0.74)
             conditionHeader:SetText(DIM_COLOR .. "Condition  (hover for details)|r")
             header:AddChild(conditionHeader)
@@ -2854,7 +2900,7 @@ function UI:RenderForms(rows, more)
                 prio = formCell(row, FORM_COLUMN_WIDTHS.prio),
                 result = formCell(row, FORM_COLUMN_WIDTHS.result),
             }
-            local condition = AceGUI:Create("InteractiveLabel")
+            local condition = CreateLabel("InteractiveLabel")
             condition:SetRelativeWidth(0.74)
             condition:SetCallback("OnEnter", function(widget)
                 self:ShowFormTooltip(widget, index)
@@ -3050,7 +3096,7 @@ function UI:RefreshStateGrid()
         for index, row in ipairs(rows) do
             local line = stateRow(grid)
             stateCaption(line, row.caption)
-            local value = AceGUI:Create("Label")
+            local value = CreateLabel()
             value:SetRelativeWidth(0.86)
             line:AddChild(value)
             self.stateValueLabels[index] = value
@@ -3209,7 +3255,7 @@ local FORM_RESULTS = {
     tie = { "tie", ERROR_COLOR, "Tie: another match has the same specificity and priority." },
     selected = { "selected", OK_COLOR, "Selected: the most specific match." },
     yields = { "yields", DIM_COLOR, "Matched, but yields to a live mode: " },
-    matched = { "matched", "|cffffffff", "Matched, but a more specific or higher-priority form won." },
+    matched = { "matched", TEXT_COLOR, "Matched, but a more specific or higher-priority form won." },
     no = { "no", DIM_COLOR, "Not matched." },
 }
 local FORM_CONDITION_LENGTH = 58
@@ -3239,7 +3285,7 @@ local function buildFormRows(explanation)
         end
         local strong = kind == "selected" or kind == "matched" or kind == "tie"
         local textColor = kind == "selected" and OK_COLOR or kind == "tie" and ERROR_COLOR
-            or strong and "|cffffffff" or DIM_COLOR
+            or strong and TEXT_COLOR or DIM_COLOR
         local prio = row.priority ~= 0 and tostring(row.priority) or "-"
         table.insert(rows, {
             line = "L" .. tostring(row.line),
@@ -3602,7 +3648,7 @@ function UI:SaveSelected()
     )
     if not ok then
         self:SetStatus("Error: " .. errorMessage, ERROR_COLOR)
-        return false
+        return false, errorMessage
     end
     if wasDraft then
         -- SaveTemplate re-selected the new template; apply draft metadata
@@ -3617,7 +3663,7 @@ function UI:SaveSelected()
     end
     if errorMessage then
         self:SetStatus("Saved, but compilation failed: " .. errorMessage, NOTE_COLOR)
-        return true
+        return true, errorMessage
     end
     -- Warnings go to chat once per save (the editor shows them all).
     local parsed = addon.Compiler.Parse(self:GetEditorSource())

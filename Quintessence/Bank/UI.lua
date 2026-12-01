@@ -32,10 +32,13 @@ macro window (Takeover.lua). bank-plan.md, phases 2 and 3.
           macro or a category for the rest.
 
 The editor holds a slot's macro, a bank macro, or a new one that Save
-creates in the tab in use. A slot linked to a bank macro (Store.lua) is
+creates in the tab in use, or (a category's "Create a new macro") in that
+category only, no slot needed. A tab that is full offers the bank instead. A slot linked to a bank macro (Store.lua) is
 edited as that bank macro: Save writes the bank and every linked slot.
-Leaving unsaved edits (another macro, the other tab, New) asks first
-(BankUI:Guard), as the compiler does.
+Leaving unsaved edits (another macro, the other tab, New) saves them, and
+so does closing the window (Bank:SaveOnLeave); a save that fails stays on
+them. With the setting off, leaving asks first (BankUI:Guard), as the
+compiler does.
 
 The client moves slots on every change, so the selection is followed by
 the macro's name and slot body (BankUI:MacrosChanged, on UPDATE_MACROS),
@@ -43,11 +46,13 @@ never trusted as a number.
 
   BankUI:Toggle(), :Show(), :Hide(), :IsShown()
   BankUI:SelectTab(tab), :Load(index or nil), :LoadBank(id), :New(),
+  :NewInBank(section, category), :CreateInBank(section, category),
   :Save(), :Revert(), :DeleteSelected(), :PickIcon(), :Refresh(),
   :RefreshBank(), :IsDirty(), :SetSection(section), :SaveToBank(category),
   :LoadSelected(wholeCategory), :ImportMacroBank(), :SendSelected()
   Fields: window, tab, selected (a slot index or nil), bankId (a bank id
-  or nil), section, filter, cells, bankRows (the list's rows: .id or
+  or nil), newPlace (a new macro's { section, category } in the bank, or
+  nil), section, filter, cells, bankRows (the list's rows: .id or
   .category), nameBox, textArea, saveButton, revertButton, deleteButton,
   toBankButton, sendButton, loadButton, tabLabels, linkLine, counter, status. cells
   and tabLabels are per tab: cells.general[slot].
@@ -95,6 +100,7 @@ local BOTTOM_CLEAR = 13         -- above the bottom band (and, with the pipe fra
 local CATEGORY_INDENT = 16
 
 local ICON_ZOOM = 0.08
+local NAME_INSET = 0            -- the name's margin inside the icon
 local EMPTY_SHADE = 0.05
 local SELECTED_GLOW = "Interface\\Buttons\\CheckButtonHilight"
 local GEAR_SIZE = 24             -- the field's height (the chevron's art is 24 tall)
@@ -104,7 +110,7 @@ local HOVER_ALPHA = 0.15
 local ERROR_COLOR = "|cffff4040"
 local OK_COLOR = "|cff80ff80"
 local NOTE_COLOR = "|cffffff80"
-local DIM_COLOR = "|cff808080"
+local DIM_COLOR = Theme.ShadeCode(0.5)
 local CAPTION_COLOR = "|cff99ccff"
 
 local function tabName(tab)
@@ -181,6 +187,19 @@ Dialog:Register("QMB_MOVE_MACRO", {
     buttons = {
         { text = "Move", action = function(_, data) BankUI:MoveSlotTo(data.index, data.tab, data.place) end },
         { text = "Copy", action = function(_, data) BankUI:MoveSlotTo(data.index, data.tab, data.place, true) end },
+        cancelButton(),
+    },
+    default = 1,
+})
+
+-- BankUI:Save: a new macro the tab has no slot for.
+Dialog:Register("QMB_TAB_FULL", {
+    title = "Tab full",
+    text = "%s", -- BankUI:Save words it: the tab, the macro, the section
+    hint = "In the bank it needs no slot; Load puts it in one later.",
+    owner = bankWindow,
+    buttons = {
+        { text = "Choose a category", action = function() BankUI:OfferBankCategories() end },
         cancelButton(),
     },
     default = 1,
@@ -438,6 +457,43 @@ Dialog:Register("QMB_LOADOUT_TALENT", {
 
 --[[ Slots ]]
 
+local NAME_WIDTH_IN_ICON = CELL - 2 * SLOT_RIM - 2 * NAME_INSET
+
+-- The names are measured on a font string of their own: in the same font,
+-- with no width, outside the scaled window, out of sight.
+local function nameProbe()
+    if not BankUI.nameProbe then
+        local probe = UIParent:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmallOutline")
+        probe:SetPoint("TOPLEFT", UIParent, "BOTTOMRIGHT", 100, -100)
+        BankUI.nameProbe = probe
+    end
+    return BankUI.nameProbe
+end
+
+-- Shows as many of the name's first letters (whole UTF-8 characters) as fit
+-- inside the icon, with no "...": the tooltip has the whole name.
+local function fitName(fontString, text)
+    local probe = nameProbe()
+    local measure = probe.GetStringWidth
+    if not measure then
+        fontString:SetText(text)
+        return
+    end
+    local chars = {}
+    for char in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+        chars[#chars + 1] = char
+    end
+    for n = #chars, 1, -1 do
+        local cut = table.concat(chars, "", 1, n):gsub("%s+$", "")
+        probe:SetText(cut)
+        if (measure(probe) or 0) <= NAME_WIDTH_IN_ICON then
+            fontString:SetText(cut)
+            return
+        end
+    end
+    fontString:SetText("")
+end
+
 local function updateRim(cell)
     if cell.index and cell.hovered then
         cell.hover:Show()
@@ -529,6 +585,17 @@ local function createCell(parent)
     icon:SetPoint("TOPLEFT", cell, "TOPLEFT", SLOT_RIM, -SLOT_RIM)
     icon:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -SLOT_RIM, SLOT_RIM)
     cell.icon = icon
+    -- The name's first letters along the icon's foot, as the game's macro
+    -- frame shows them; cut to the icon's width (fitName). One anchor, no
+    -- width: a label held to a width is cut short with "..." by the client
+    -- before its text reaches that width.
+    local name = cell:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmallOutline")
+    name:SetPoint("BOTTOMLEFT", icon, "BOTTOMLEFT", NAME_INSET, NAME_INSET)
+    name:SetJustifyH("LEFT")
+    if name.SetWordWrap then
+        name:SetWordWrap(false)
+    end
+    cell.name = name
     local hover = cell:CreateTexture(nil, "OVERLAY")
     hover:SetAllPoints(icon)
     hover:SetTexture(1, 1, 1, HOVER_ALPHA)
@@ -596,7 +663,7 @@ local function makeButton(text, width, onClick)
 end
 
 local function makeLine(parent, x, y, width)
-    local line = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local line = parent:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
     line:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
     line:SetWidth(width)
     line:SetJustifyH("LEFT")
@@ -618,6 +685,7 @@ function BankUI:Build()
         if Dialog:IsShown() and Dialog.owner == widget.frame then
             Dialog:Cancel()
         end
+        self:SaveOnClose()
         Menu:Close()
         addon.IconPicker:Cancel()
         addon.BankSettings:Close()
@@ -938,6 +1006,19 @@ function BankUI:Hide()
     end
 end
 
+-- Closing saves the edits (Bank:SaveOnLeave). The window is already
+-- going: a failed save says so in chat, and the edits stay in the editor.
+function BankUI:SaveOnClose()
+    if not (self:IsDirty() and Bank:SaveOnLeave()) then
+        return
+    end
+    local name = self.nameBox:GetText()
+    local saved, saveError = self:Save(true)
+    if not saved then
+        addon:Print("'" .. name .. "' was not saved: " .. tostring(saveError) .. " Its edits are still in the Macro Bank.")
+    end
+end
+
 function BankUI:Toggle()
     if self:IsShown() then
         self:Hide()
@@ -974,8 +1055,10 @@ function BankUI:Refresh()
                     cell.icon:SetTexture(macro.icon or Macros.DEFAULT_ICON)
                     cell.icon:SetTexCoord(ICON_ZOOM, 1 - ICON_ZOOM, ICON_ZOOM, 1 - ICON_ZOOM)
                     cell.icon:SetVertexColor(1, 1, 1, 1)
+                    fitName(cell.name, macro.name or "")
                 else
                     cell.icon:SetTexture(EMPTY_SHADE, EMPTY_SHADE, EMPTY_SHADE, 1)
+                    cell.name:SetText("")
                 end
                 updateRim(cell)
                 cell:Show()
@@ -1082,9 +1165,9 @@ function BankUI:RefreshBank()
             row:SetRowIcon(record.icon or Macros.DEFAULT_ICON)
             row:SetText(record.name)
             if inSlot[id] then
-                row:SetTextColor(1, 1, 1)
+                row:SetTextColor(unpack(Theme.colors.text))
             else
-                row:SetTextColor(0.72, 0.72, 0.72)
+                row:SetTextColor(Theme.Shade(0.72))
             end
             row:SetRowBackground(addon.TemplateRowColor(section, false, selected, false))
             row:SetSelected(selected)
@@ -1110,7 +1193,7 @@ function BankUI:RefreshBank()
             if name then
                 row:SetTextColor(1, 0.82, 0)
             else
-                row:SetTextColor(0.7, 0.7, 0.7)
+                row:SetTextColor(Theme.Shade(0.7))
             end
             if name and not entry.forced then
                 local function toggle()
@@ -1213,6 +1296,8 @@ function BankUI:UpdateEditorState()
         self.heading:SetText(tabName(self.tab) .. " / " .. shownName)
     elseif record then
         self.heading:SetText("Bank / " .. shownName)
+    elseif self.newPlace then
+        self.heading:SetText("New bank macro")
     else
         self.heading:SetText("New " .. tabName(self.tab):lower() .. " macro")
     end
@@ -1231,6 +1316,9 @@ function BankUI:UpdateEditorState()
                 or "  (not in a slot of this character)|r"))
     elseif self.selected then
         self.linkLine:SetText(DIM_COLOR .. "Not in the bank.|r")
+    elseif self.newPlace then
+        self.linkLine:SetText(CAPTION_COLOR .. placeName(self.newPlace) .. "|r" .. DIM_COLOR
+            .. "  (bank only: not in a slot)|r")
     else
         self.linkLine:SetText("")
     end
@@ -1278,6 +1366,7 @@ function BankUI:Load(index)
     self.selected = macro and macro.index or nil
     self.identity = macro and { name = macro.name, body = macro.body } or nil
     self.bankId = Bank:LinkOf(macro)
+    self.newPlace = nil
     fill(self, macro and macro.name or "", macro and macro.text or "", macro and macro.icon or nil)
 end
 
@@ -1303,22 +1392,48 @@ function BankUI:LoadBank(id)
     self.selected = macro and macro.index or nil
     self.identity = macro and { name = macro.name, body = macro.body } or nil
     self.bankId = id
+    self.newPlace = nil
     fill(self, record.name, record.text, macro and macro.icon or record.icon)
+end
+
+-- An empty editor for a new macro in the bank only: `category` of
+-- `section` (nil: Unsorted).
+function BankUI:LoadNewInBank(section, category)
+    self:Load(nil)
+    self.newPlace = { section = section, category = category }
+    self:UpdateEditorState()
 end
 
 function BankUI:Revert()
     if self.bankId and Bank:Get(self.bankId) then
         self:LoadBank(self.bankId)
+    elseif self.newPlace and not self.selected then
+        self:LoadNewInBank(self.newPlace.section, self.newPlace.category)
     else
         self:Load(self.selected)
     end
 end
 
--- Runs continue() now, or after the unsaved-changes popup: Save (only if
--- the save works), Discard; Escape keeps editing.
+-- Runs continue() now, or after saving the edits (Bank:SaveOnLeave; a
+-- failed save stays on them, its error shown), or after the
+-- unsaved-changes popup: Save (only if the save works), Discard; Escape
+-- keeps editing.
 function BankUI:Guard(continue)
     if not self:IsDirty() then
         continue()
+        return
+    end
+    if Bank:SaveOnLeave() then
+        local name = self.nameBox:GetText()
+        local saved, saveError = self:Save()
+        if not saved then
+            self:SetStatus(tostring(saveError) .. " Revert drops the edits.", ERROR_COLOR)
+            return
+        end
+        continue()
+        if self.status:GetText() == "" then
+            self:SetStatus("Saved '" .. name .. "'.", OK_COLOR)
+        end
         return
     end
     self.guardContinue = continue
@@ -1426,12 +1541,48 @@ function BankUI:NewIn(tab)
     end)
 end
 
+-- A category's "Create a new macro".
+function BankUI:NewInBank(section, category)
+    self:Guard(function()
+        self:LoadNewInBank(section, category)
+        self.nameBox:SetFocus()
+    end)
+end
+
+-- The editor's macro as a new bank macro in `category` of `section`, in
+-- no slot. Returns true when done.
+function BankUI:CreateInBank(section, category)
+    self.busy = true
+    local id, addError = Bank:Add(section, category, self.nameBox:GetText(), self.pendingIcon,
+        self.textArea:GetText())
+    self.busy = false
+    if not id then
+        self:SetStatus(addError, ERROR_COLOR)
+        return false, addError
+    end
+    self:LoadBank(id)
+    self:Reveal(id)
+    self:SetStatus("Created in the bank: " .. placeName(Bank:Get(id)) .. ". It is in no slot.", OK_COLOR)
+    return true
+end
+
+-- The tab-full popup's Choose a category: the shown section's.
+function BankUI:OfferBankCategories()
+    self:OpenCategoryPicker(nil, function(category)
+        self:CreateInBank(self.section, category)
+    end)
+end
+
 -- Save (a bank macro and its linked slots, or a slot) or Create (a new
--- slot macro). Returns true when done.
-function BankUI:Save()
+-- slot macro, or a new bank macro: newPlace). Returns true when done.
+-- quiet: a full tab fails without offering the bank (the window is going).
+function BankUI:Save(quiet)
     local name, text = self.nameBox:GetText(), self.textArea:GetText()
     local banked = self.bankId and Bank:Get(self.bankId) and self.bankId
     local creating = not self.selected and not banked
+    if creating and self.newPlace then
+        return self:CreateInBank(self.newPlace.section, self.newPlace.category)
+    end
     -- The client's UPDATE_MACROS arrives while the selection is stale.
     self.busy = true
     local index, saveError
@@ -1445,7 +1596,12 @@ function BankUI:Save()
     self.busy = false
     if not index then
         self:SetStatus(saveError, ERROR_COLOR)
-        return false
+        local used, max = Macros.Count(self.tab)
+        if creating and not quiet and used >= max and Macros:Check(name, text) then
+            Dialog:Show("QMB_TAB_FULL", "The " .. tabName(self.tab) .. " tab is full. Save '" .. name
+                .. "' to the bank instead, in a category of " .. sectionLabel(self.section) .. "?")
+        end
+        return false, saveError
     end
     -- A new one into the category its tab was filled from, when asked for
     -- (the settings' Bank tab).
@@ -1634,7 +1790,7 @@ function BankUI:MakeTemplate()
         return
     end
     local record = self.bankId and Bank:Get(self.bankId)
-    local scope = record and record.section or self.section
+    local scope = record and record.section or (self.newPlace and self.newPlace.section) or self.section
     if addon.db.templates[scope] and addon.db.templates[scope][name] then
         self:SetStatus("A template named " .. name .. " already exists in " .. Bank.SectionName(scope) .. ".",
             ERROR_COLOR)
@@ -2000,6 +2156,9 @@ function BankUI:OpenCategoryMenu(name)
     name = name or nil
     local section = self.section
     local items = {}
+    items[#items + 1] = { text = "Create a new macro", func = function()
+        self:NewInBank(section, name)
+    end }
     for _, tab in ipairs(Macros.TABS) do
         items[#items + 1] = { text = "Load all into " .. tabName(tab), func = function()
             self:Guard(function() self:LoadCategory(section, name, tab) end)

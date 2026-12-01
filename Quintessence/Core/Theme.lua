@@ -30,14 +30,32 @@ Theme.colors = {
     windowTitle = { 0.93, 0.75, 0.35 },
     label = { 1, 0.82, 0 },
     tabText = { 0.17, 0.10, 0.03 },
-    text = { 1, 1, 1 },
-    dim = { 0.5, 0.5, 0.5 },
+    -- The labels' text; its greys are shades of it (Theme.Shade).
+    text = { 0.9725, 0.9686, 0.8275 },
     caption = { 0.6, 0.8, 1 },
     -- The list icons' drawn rim: the icon slot's outer dark band and its lit
     -- brass band, sampled from the "icon-slot" piece.
     rimDark = { 0.22, 0.11, 0.01 },
     rimBrass = { 0.55, 0.38, 0.12 },
 }
+
+-- The text color at `amount` (0 to 1) of its brightness, as r, g, b: a
+-- dimmed label keeps the text's tint.
+function Theme.Shade(amount)
+    local text = Theme.colors.text
+    return text[1] * amount, text[2] * amount, text[3] * amount
+end
+
+-- Theme.Shade as a |cff color code.
+function Theme.ShadeCode(amount)
+    local r, g, b = Theme.Shade(amount)
+    return string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5),
+        math.floor(b * 255 + 0.5))
+end
+
+Theme.colors.dim = { Theme.Shade(0.5) }
+-- Disabled controls: a plain grey, untinted.
+Theme.colors.disabled = { 0.5, 0.5, 0.5 }
 
 -- The size of one screen pixel in `frame`'s units, or nil when it can't be
 -- known (no scale yet, no resolution). Depends on the UI scale and the
@@ -162,6 +180,11 @@ Theme.TEXT_FONT_SIZE = 12
 Theme.TEXT_FONT_FILE = "Fonts\\QuintessenceAdventor.ttf" -- under Media
 local LATIN_LOCALES = { enUS = true, enGB = true, deDE = true, frFR = true, esES = true, esMX = true }
 
+-- Whether this client's letters are all in Quintessence Adventor.
+local function ownFace()
+    return addon.ThemeData and LATIN_LOCALES[GetLocale and GetLocale() or "enUS"] and true or false
+end
+
 function Theme.TextFont()
     if not (CreateFont and ChatFontNormal and ChatFontNormal.GetFont) then
         return ChatFontNormal
@@ -172,7 +195,7 @@ function Theme.TextFont()
         Theme.textFont = font
     end
     local data = addon.ThemeData
-    if data and LATIN_LOCALES[GetLocale and GetLocale() or "enUS"] then
+    if ownFace() then
         font:SetFont(data.path .. Theme.TEXT_FONT_FILE, Theme.TEXT_FONT_SIZE, "")
     else
         local file = ChatFontNormal:GetFont()
@@ -182,6 +205,115 @@ function Theme.TextFont()
     font:SetShadowColor(0, 0, 0, 1)
     return font
 end
+
+-- The labels' fonts (buttons, tabs, field labels, list rows, popups, the
+-- guide's text): QuintessenceFont<role>, one for each GameFont<role> they
+-- replace, at its size and colour. The game's own are re-faced by UI addons
+-- (ElvUI), and a face of another height sits off-centre on the button art.
+-- On the other clients each one inherits its GameFont (`base`'s, for a
+-- role of Quintessence's own), and so still follows those addons there.
+-- Global names, so code can pass either the object or its name as a
+-- CreateFontString template.
+Theme.UI_FONTS = {
+    -- The push buttons' labels.
+    Button = { size = 12, color = Theme.colors.text, base = "Highlight" },
+    Normal = { size = 12, color = Theme.colors.gold },
+    Highlight = { size = 12, color = Theme.colors.text },
+    Disable = { size = 12, color = Theme.colors.disabled },
+    NormalSmall = { size = 10, color = Theme.colors.gold },
+    HighlightSmall = { size = 10, color = Theme.colors.text },
+    NormalLarge = { size = 16, color = Theme.colors.gold },
+    -- A name over an icon, outlined to read on any art; fixed: the icon has
+    -- no room for the face's step.
+    HighlightSmallOutline = { size = 11, color = Theme.colors.text, flags = "OUTLINE", fixed = true },
+}
+
+-- The faces the labels can take (/qmc font, settings.uiFont), under Media.
+-- lift: units a label is raised on a plate (buttons, tabs, the dropdowns'
+-- fields), since a face sits higher or lower in its line than the plate's
+-- middle; settings.uiFontLift overrides it. step: points added to every
+-- UI_FONTS size, as a narrow face looks smaller at the same size;
+-- settings.uiFontStep overrides it, within UI_FONT_STEP_MAX either way
+-- (fixed-width labels have little room to grow).
+Theme.UI_FACES = {
+    plex = { name = "IBM Plex Sans Condensed SemiBold", file = "Fonts\\IBMPlexSansCondensed-SemiBold.ttf", lift = 0, step = 1 },
+    adventor = { name = "Quintessence Adventor", file = Theme.TEXT_FONT_FILE, lift = 0, step = 0 },
+}
+Theme.UI_FONT_STEP_MAX = 2
+Theme.UI_FACE_ORDER = { "plex", "adventor" }
+Theme.DEFAULT_UI_FACE = "plex"
+
+-- The chosen face's key ("plex"...), and nil on a client that keeps the
+-- game's fonts.
+function Theme.UIFace()
+    if not ownFace() then
+        return nil
+    end
+    local settings = addon.db and addon.db.settings
+    local key = settings and settings.uiFont
+    return Theme.UI_FACES[key] and key or Theme.DEFAULT_UI_FACE
+end
+
+-- Units to raise a label on a plate.
+function Theme.LabelLift()
+    local key = Theme.UIFace()
+    if not key then
+        return 0
+    end
+    local settings = addon.db and addon.db.settings
+    return settings and tonumber(settings.uiFontLift) or Theme.UI_FACES[key].lift
+end
+
+-- Points added to the labels' sizes.
+function Theme.FontStep()
+    local key = Theme.UIFace()
+    if not key then
+        return 0
+    end
+    local settings = addon.db and addon.db.settings
+    local step = settings and tonumber(settings.uiFontStep) or Theme.UI_FACES[key].step
+    return math.max(-Theme.UI_FONT_STEP_MAX, math.min(Theme.UI_FONT_STEP_MAX, step))
+end
+
+-- The y offset of a one-line label anchored by its top to the top of a
+-- plate `height` units tall: centred on the plate, rounded to whole units,
+-- then raised by the lift. Centring an odd-height line on an even-height
+-- plate puts its top on half a pixel, where rounding sends it a pixel one
+-- way or the other as the window moves or scrolls; a whole unit holds.
+function Theme.LabelY(text, height)
+    local size = text.GetFont and select(2, text:GetFont())
+    size = math.floor((size or Theme.TEXT_FONT_SIZE) + 0.5)
+    return Theme.LabelLift() - math.floor((height - size) / 2)
+end
+
+-- Puts the chosen face on the labels' fonts: at load, and again once the
+-- settings are read. Labels already placed keep their lift until a reload.
+function Theme.ApplyUIFonts()
+    if not CreateFont then
+        return
+    end
+    local key = Theme.UIFace()
+    local step = Theme.FontStep()
+    for role, spec in pairs(Theme.UI_FONTS) do
+        local name = "QuintessenceFont" .. role
+        local font = _G[name] or CreateFont(name)
+        local game = _G["GameFont" .. (spec.base or role)]
+        if key or not game then
+            local face = Theme.UI_FACES[key or Theme.DEFAULT_UI_FACE]
+            font:SetFont(addon.ThemeData.path .. face.file, spec.size + (spec.fixed and 0 or step), spec.flags or "")
+            font:SetTextColor(unpack(spec.color))
+            font:SetShadowOffset(1, -1)
+            font:SetShadowColor(0, 0, 0, 1)
+        else
+            font:SetFontObject(game)
+            if spec.base then
+                font:SetTextColor(unpack(spec.color))
+            end
+        end
+    end
+end
+
+Theme.ApplyUIFonts()
 
 -- Title font: Morpheus ships with the 3.3.5a client.
 Theme.TITLE_FONT = "Fonts\\MORPHEUS.TTF"
@@ -516,8 +648,8 @@ function Theme.CreateSectionTab(parent)
     tab:SetHeight(Theme.SECTION_TAB_HEIGHT)
     tab.slice = Theme.CreateSlice(tab, "BACKGROUND")
     tab.slice:SetPiece("section-tab")
-    local text = tab:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    text:SetPoint("LEFT", tab, "LEFT", SECTION_TAB_PADDING_LEFT, 0)
+    local text = tab:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalSmall")
+    text:SetPoint("TOPLEFT", tab, "TOPLEFT", SECTION_TAB_PADDING_LEFT, Theme.LabelY(text, Theme.SECTION_TAB_HEIGHT))
     text:SetJustifyH("LEFT")
     text:SetTextColor(unpack(Theme.colors.tabText))
     if text.SetShadowOffset then

@@ -605,7 +605,7 @@ local function Constructor()
     local frame = CreateFrame("Frame", nil, UIParent)
     frame:Hide()
 
-    local label = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local label = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalSmall")
     label:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
     label:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
     label:SetJustifyH("LEFT")

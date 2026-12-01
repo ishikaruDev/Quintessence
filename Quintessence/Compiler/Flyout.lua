@@ -45,7 +45,7 @@ local TICK = 0.25         -- tube light and open panel follow the state
 local MAX_HEIGHT = 0.8    -- of the screen; taller content scrolls
 
 -- Wide enough for "DUEL: Global Thermal Sapper Charge" on one line after
--- a mute's x and checkbox (~201 units in GameFontHighlightSmall).
+-- a mute's x and checkbox (~201 units in QuintessenceFontHighlightSmall).
 local WIDTH = 290
 local PAD = 12
 local INNER = WIDTH - 2 * PAD
@@ -63,7 +63,7 @@ local TEXT_WIDTH = INNER - X_SIZE - X_GAP
 local ENTRY_GAP = 4
 local BAR_WIDTH = 20      -- the panel widens by this while it scrolls
 local SCROLL_STEP = 30
-local DIM = "|cff808080"
+local DIM = Theme.ShadeCode(0.5)
 local PIN_STATUS_TEXT = { absent = " (not in group)", offline = " (offline)", active = "" }
 
 Flyout.WIDTH = WIDTH
@@ -519,7 +519,7 @@ end
 local function textAt(self, index)
     local text = self.texts[index]
     if not text then
-        text = self.content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        text = self.content:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
         text:SetWidth(TEXT_WIDTH)
         text:SetJustifyH("LEFT")
         text:SetJustifyV("TOP")

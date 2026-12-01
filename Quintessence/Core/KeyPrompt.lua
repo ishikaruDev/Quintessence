@@ -46,13 +46,13 @@ local HINT_TOP = NAME_TOP + 24
 local NOW_TOP = HINT_TOP + 20
 local BOXES_TOP = NOW_TOP + 24
 local GAP = 10
-local STATUS_LINE = 13      -- GameFontHighlightSmall's line, for a status not yet measured
+local STATUS_LINE = 13      -- QuintessenceFontHighlightSmall's line, for a status not yet measured
 -- The height follows the content:
 -- one or two boxes, the status only when there is one; it grows downward
 -- from its top, which stays put.
 
 local ERROR_COLOR = "|cffff6060"
-local WHITE = "|cffffffff"
+local WHITE = Theme.ShadeCode(1)
 
 -- Keys that only modify another.
 local MODIFIER_KEYS = { LSHIFT = true, RSHIFT = true, LCTRL = true, RCTRL = true, LALT = true, RALT = true,
@@ -158,13 +158,13 @@ function KeyPrompt:Build()
     local texts = CreateFrame("Frame", nil, frame)
     texts:SetAllPoints(frame)
     self.texts = texts
-    self.nameText = line(texts, "GameFontNormalLarge", NAME_TOP)
+    self.nameText = line(texts, "QuintessenceFontNormalLarge", NAME_TOP)
     self.nameText:SetTextColor(unpack(Theme.colors.gold))
-    self.hintText = line(texts, "GameFontHighlightSmall", HINT_TOP)
+    self.hintText = line(texts, "QuintessenceFontHighlightSmall", HINT_TOP)
     self.hintText:SetTextColor(unpack(Theme.colors.dim))
     self.hintText:SetText("Press a key or a mouse button. Escape closes.")
-    self.nowText = line(texts, "GameFontHighlight", NOW_TOP)
-    self.statusText = line(texts, "GameFontHighlightSmall", BOXES_TOP)
+    self.nowText = line(texts, "QuintessenceFontHighlight", NOW_TOP)
+    self.statusText = line(texts, "QuintessenceFontHighlightSmall", BOXES_TOP)
     self.statusText:SetJustifyV("TOP")
 
     self.classBox = makeBox(frame, function(checked)
@@ -266,12 +266,12 @@ function KeyPrompt:Refresh()
         local text = "Now: " .. WHITE .. Keys.KeyText(key) .. "|r"
         local holder, level = Keys:HolderOf(key)
         if holder ~= self.name then
-            text = text .. "  |cff888888(here " .. (holder and (Keys.LevelName(level) .. "'s " .. holder) or "nothing")
+            text = text .. "  " .. Theme.ShadeCode(0.53) .. "(here " .. (holder and (Keys.LevelName(level) .. "'s " .. holder) or "nothing")
                 .. " has it)|r"
         end
         self.nowText:SetText(text)
     else
-        self.nowText:SetText("|cff888888No key at this level.|r")
+        self.nowText:SetText(Theme.ShadeCode(0.53) .. "No key at this level.|r")
     end
     self.clearButton:SetDisabled(not key)
 end

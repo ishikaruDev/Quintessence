@@ -81,7 +81,7 @@ local FRAME_SCALE = 0.75
 local FRAME_FILL_INSET = 1.5
 local TOGGLE_SIZE = 12
 local KEY_GAP = 4            -- between the label and the key
-local KEY_COLOR = { 0.62, 0.62, 0.62 }
+local KEY_COLOR = { Theme.Shade(0.62) }
 local BLACK_SQUARE = "Interface\\Buttons\\WHITE8X8"
 -- Same corner-notch crop as UI.lua's editor icon (see comment there),
 -- applied here so the small row icons read as squares too.
@@ -254,7 +254,7 @@ local methods = {
         self.background:Hide()
         self.hover:Hide()
         self.label:SetText("")
-        self.label:SetTextColor(1, 1, 1)
+        self.label:SetTextColor(unpack(Theme.colors.text))
         self.keyShown = false
         self.keyLabel:SetText("")
         self.keyLabel:Hide()
@@ -429,7 +429,7 @@ local function Constructor()
 
     local iconTexture = iconButton:CreateTexture(nil, "ARTWORK")
 
-    local label = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local label = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
     label:SetJustifyH("LEFT")
     label:SetJustifyV("MIDDLE")
     -- (one line: a long name is cut, not wrapped under the key)
@@ -437,7 +437,7 @@ local function Constructor()
         label:SetWordWrap(false)
     end
 
-    local keyLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local keyLabel = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
     keyLabel:SetJustifyH("RIGHT")
     keyLabel:SetTextColor(KEY_COLOR[1], KEY_COLOR[2], KEY_COLOR[3])
     keyLabel:Hide()

@@ -289,7 +289,7 @@ function Guide:Create()
     Theme.SetPiece(plate, "guide-title")
     plate:SetAllPoints(title)
     local titleText = title:CreateFontString(nil, "OVERLAY")
-    titleText:SetFontObject(GameFontNormal)
+    titleText:SetFontObject(QuintessenceFontNormal)
     if titleText.SetFont then
         titleText:SetFont(Theme.TITLE_FONT, Theme.TITLE_FONT_SIZES.guide or 15)
     end
@@ -356,10 +356,10 @@ function Guide:Create()
     header:SetHeight(HEADER_HEIGHT + pieceHeight("guide-divider"))
     local badge = pieceTexture(header, "guide-badge")
     badge:SetPoint("TOPLEFT", header, "TOPLEFT", 0, 0)
-    local number = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    local number = header:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormal")
     number:SetPoint("CENTER", badge, "CENTER", 0, 0)
     number:SetTextColor(unpack(Theme.colors.title))
-    local heading = header:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    local heading = header:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalLarge")
     if heading.SetFont then
         heading:SetFont(Theme.TITLE_FONT, 17)
     end
@@ -420,7 +420,7 @@ function Guide:Create()
     next:SetScript("OnClick", function()
         self:ShowPage(self.page + 1)
     end)
-    local count = footer:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local count = footer:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalSmall")
     count:SetPoint("CENTER", footer, "CENTER", 0, 0)
     count:SetTextColor(unpack(Theme.colors.dim))
     self.footer, self.prevButton, self.nextButton, self.pageCount = footer, prev, next, count
@@ -440,7 +440,7 @@ function Guide:CreateRow(index, page)
     row:SetHeight(pieceHeight("guide-row"))
     row.slice = Theme.CreateSlice(row, "BACKGROUND")
     row.slice:SetPiece("guide-row")
-    local text = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local text = row:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalSmall")
     text:SetPoint("LEFT", row, "LEFT", 20, 0)
     text:SetPoint("RIGHT", row, "RIGHT", -12, 0)
     -- One line: a label too long for the row is cut short, not wrapped.
@@ -477,7 +477,7 @@ function Guide:CreatePartHeader(part)
     divider:SetPoint("RIGHT", header, "RIGHT", 0, 0)
     Theme.CreateSlice(divider, "ARTWORK"):SetPiece("guide-divider")
     header.divider = divider
-    local label = header:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    local label = header:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalLarge")
     if label.SetFont then
         label:SetFont(Theme.TITLE_FONT, 17)
     end
@@ -510,7 +510,7 @@ function Guide:CreateBadge(index, page)
     badge.art = badge:CreateTexture(nil, "BACKGROUND")
     Theme.SetPiece(badge.art, "guide-badge")
     badge.art:SetAllPoints(badge)
-    local text = badge:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local text = badge:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalSmall")
     text:SetPoint("CENTER", badge, "CENTER", 0, 0)
     text:SetText(tostring(index))
     badge.text = text
@@ -1029,12 +1029,12 @@ Guide.ColumnWidths = columnWidths
 local renderers = {}
 
 function renderers.heading(self, block, y, width)
-    local _, height = self:Text(GameFontNormal, block.text, 0, y + HEADING_GAP, width, Theme.colors.title)
+    local _, height = self:Text(QuintessenceFontNormal, block.text, 0, y + HEADING_GAP, width, Theme.colors.title)
     return HEADING_GAP + height
 end
 
 function renderers.para(self, block, y, width)
-    local _, height = self:Text(GameFontHighlight, block.text, 0, y, width)
+    local _, height = self:Text(QuintessenceFontHighlight, block.text, 0, y, width)
     return height
 end
 
@@ -1043,7 +1043,7 @@ local function iconText(self, piece, text, y, width)
     local iconWidth, iconHeight = Theme.PieceSize(piece)
     self:Icon(piece, 0, y)
     local left = iconWidth + ICON_GAP
-    local _, height = self:Text(GameFontHighlight, text, left, y + 2, width - left)
+    local _, height = self:Text(QuintessenceFontHighlight, text, left, y + 2, width - left)
     return math.max(iconHeight, height + 2), left
 end
 
@@ -1055,8 +1055,8 @@ function renderers.list(self, block, y, width)
     local top = y
     for index, item in ipairs(block.items) do
         local marker = block.ordered and (index .. ".") or "\226\128\162" -- bullet
-        self:Text(GameFontNormal, marker, block.ordered and 0 or 4, y, LIST_INDENT, Theme.colors.title)
-        local _, height = self:Text(GameFontHighlight, item, LIST_INDENT, y, width - LIST_INDENT)
+        self:Text(QuintessenceFontNormal, marker, block.ordered and 0 or 4, y, LIST_INDENT, Theme.colors.title)
+        local _, height = self:Text(QuintessenceFontHighlight, item, LIST_INDENT, y, width - LIST_INDENT)
         y = y + height + LIST_ITEM_GAP
     end
     return y - top - LIST_ITEM_GAP
@@ -1084,7 +1084,7 @@ function renderers.table(self, block, y, width)
     for column = 1, columns do
         natural[column] = 0
         for index, row in ipairs(rows) do
-            local font = index == 1 and GameFontNormalSmall or GameFontHighlightSmall
+            local font = index == 1 and QuintessenceFontNormalSmall or QuintessenceFontHighlightSmall
             natural[column] = math.max(natural[column], self:Measure(font, row[column] or "") + 2 * CELL_PAD_X)
         end
     end
@@ -1096,7 +1096,7 @@ function renderers.table(self, block, y, width)
     y = y + 2
     for index, row in ipairs(rows) do
         local header = index == 1
-        local font = header and GameFontNormalSmall or GameFontHighlightSmall
+        local font = header and QuintessenceFontNormalSmall or QuintessenceFontHighlightSmall
         local x, rowHeight = 2, 0
         local cells = {}
         for column = 1, columns do
@@ -1128,7 +1128,7 @@ function renderers.try(self, block, y, width)
     local iconWidth, iconHeight = Theme.PieceSize("guide-try")
     self:Icon("guide-try", 0, y)
     local left = iconWidth + ICON_GAP
-    local _, height = self:Text(GameFontHighlight, block.text, left, y + 2, width - left)
+    local _, height = self:Text(QuintessenceFontHighlight, block.text, left, y + 2, width - left)
     local buttonsTop = y + 2 + height + 6
     local states = block.states
     local page = self.page

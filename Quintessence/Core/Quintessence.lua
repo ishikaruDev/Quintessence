@@ -175,6 +175,7 @@ function addon:DefaultDatabase()
     -- used items (see State:ScanItems).
     WMacroCompilerDB.itemIDs = WMacroCompilerDB.itemIDs or {}
     self.db = WMacroCompilerDB
+    self.Theme.ApplyUIFonts()
 end
 
 -- Categories are per-scope, purely organizational UI groups; they never
@@ -1794,6 +1795,54 @@ function addon:WindowSizeCommand(size)
     self:Print("Window size: " .. WINDOW_SIZE_NAMES[size] .. ".")
 end
 
+-- /qmc font [face [lift [step]]]: the labels' face (Theme.UI_FACES), how
+-- many units they are raised on a plate, and how many points are added to
+-- their sizes; "default" puts the face's own back. Without an argument it
+-- says the current ones. Face and size change at once; the lift, and
+-- labels sized to their text, on a reload.
+local function signed(number)
+    return (number > 0 and "+" or "") .. number
+end
+
+function addon:FontCommand(text)
+    local settings = self.db and self.db.settings
+    if not settings then
+        return
+    end
+    local Theme = self.Theme
+    local usage = "Usage: /qmc font " .. table.concat(Theme.UI_FACE_ORDER, " | ")
+        .. " [lift | default] [size step " .. -Theme.UI_FONT_STEP_MAX .. " to +" .. Theme.UI_FONT_STEP_MAX
+        .. " | default]."
+    local function describe(key)
+        return "Font: " .. Theme.UI_FACES[key].name .. ", raised " .. Theme.LabelLift()
+            .. ", size " .. signed(Theme.FontStep()) .. "."
+    end
+    local key, lift, step = text:match("^(%S*)%s*(%S*)%s*(%S*)$")
+    if not key or key == "" then
+        local face = Theme.UIFace()
+        self:Print(face and (describe(face) .. " " .. usage) or "This client keeps the game's fonts.")
+        return
+    end
+    local liftNumber, stepNumber = tonumber(lift), tonumber(step)
+    local function valid(word, number)
+        return word == "" or word == "default" or number ~= nil
+    end
+    if not Theme.UI_FACES[key] or not valid(lift, liftNumber) or not valid(step, stepNumber)
+        or (stepNumber and math.abs(stepNumber) > Theme.UI_FONT_STEP_MAX) then
+        self:Print(usage)
+        return
+    end
+    settings.uiFont = key ~= Theme.DEFAULT_UI_FACE and key or nil
+    if lift ~= "" then
+        settings.uiFontLift = liftNumber
+    end
+    if step ~= "" then
+        settings.uiFontStep = stepNumber
+    end
+    Theme.ApplyUIFonts()
+    self:Print(describe(key) .. " /reload to place the labels again.")
+end
+
 -- size: "smaller", "normal" or "larger".
 function addon:SetWindowSize(size)
     self.db.settings.windowSize = size ~= "normal" and size or nil
@@ -1911,6 +1960,8 @@ SlashCmdList.WOWMACROCOMPILER = function(input)
         addon.Guide:Toggle(page)
     elseif command == "size" then
         addon:WindowSizeCommand(string.lower(rest))
+    elseif command == "font" then
+        addon:FontCommand(string.lower(rest))
     elseif command == "minimap" then
         addon.MinimapButton:Toggle()
     elseif command == "tab" then

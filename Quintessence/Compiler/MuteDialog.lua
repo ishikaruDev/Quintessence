@@ -61,7 +61,7 @@ local NOTE_TOP = LIST_TOP + LIST_H + 8
 local BUTTONS_TOP = NOTE_TOP + 30
 local HEIGHT = BUTTONS_TOP + BUTTON_HEIGHT + 16
 -- No #MODE: only the message and Close, in a smaller dialog.
-local EMPTY_LINES_H = 32        -- two lines of GameFontHighlight
+local EMPTY_LINES_H = 32        -- two lines of QuintessenceFontHighlight
 local COMPACT_BUTTONS_TOP = MODE_TOP + EMPTY_LINES_H + 14
 local COMPACT_HEIGHT = COMPACT_BUTTONS_TOP + BUTTON_HEIGHT + 16
 
@@ -105,7 +105,7 @@ local function createRow(parent)
     check:SetHeight(checkHeight)
     check:SetPoint("CENTER", box, "CENTER", 1, 1)
     Theme.SetPiece(check, "check-mark")
-    local text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    local text = row:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     text:SetJustifyH("LEFT")
     text:SetHeight(ROW_H)
     text:SetPoint("LEFT", box, "RIGHT", 6, 0)
@@ -222,7 +222,7 @@ function MuteDialog:Build()
     -- The mode, between the guide's page arrows.
     self.prevButton = createArrow(frame, "guide-prev", PAD, -1)
     self.nextButton = createArrow(frame, "guide-next", WIDTH - PAD - ARROW, 1)
-    local modeText = texts:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    local modeText = texts:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalLarge")
     modeText:SetPoint("CENTER", frame, "TOPLEFT", WIDTH / 2, -(MODE_TOP + ARROW / 2))
     modeText:SetTextColor(unpack(Theme.colors.gold))
     self.modeText = modeText
@@ -234,14 +234,14 @@ function MuteDialog:Build()
         self.rows[slot] = row
     end
 
-    local empty = texts:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    local empty = texts:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     empty:SetWidth(WIDTH - 2 * PAD)
     empty:SetJustifyH("LEFT")
     empty:SetTextColor(unpack(Theme.colors.dim))
     empty:Hide()
     self.emptyText = empty
 
-    local note = texts:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local note = texts:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
     note:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -NOTE_TOP)
     note:SetWidth(WIDTH - 2 * PAD)
     note:SetJustifyH("LEFT")
@@ -356,7 +356,7 @@ function MuteDialog:PaintRow(row)
     elseif item.extra then
         row.text:SetTextColor(unpack(Theme.colors.dim))
     else
-        row.text:SetTextColor(1, 1, 1)
+        row.text:SetTextColor(unpack(Theme.colors.text))
     end
 end
 

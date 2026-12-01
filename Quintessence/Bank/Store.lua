@@ -708,6 +708,13 @@ function Bank:SaveSlot(index, section, category, noUpdate)
     return id, "saved"
 end
 
+-- Whether edits are saved on leaving a macro (the bank window) or a
+-- template (the Compiler), or on closing its window, rather than asked
+-- about: on unless switched off (the settings' Bank tab).
+function Bank:SaveOnLeave()
+    return Macros.db == nil or Macros.db.settings.saveOnLeave ~= false
+end
+
 -- Whether new macros (the bank window's, the Compiler's Make Macro) go
 -- into the bank by themselves: opt-in (the settings' Bank tab).
 function Bank:AutoSave()

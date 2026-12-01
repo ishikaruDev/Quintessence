@@ -588,7 +588,7 @@ function Keys.BlizzardAction(key)
     return (name and name ~= "") and name or action
 end
 
-local DIM = "|cff888888"
+local DIM = addon.Theme.ShadeCode(0.53)
 
 -- F2 before F10: the numbers in a key compared by value.
 local function sortable(key)

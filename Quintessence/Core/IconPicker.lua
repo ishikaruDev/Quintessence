@@ -306,12 +306,12 @@ function IconPicker:Build()
     self.preview, self.previewIcon = preview, previewIcon
 
     local nameLeft = PAD + PREVIEW_SLOT + 10
-    local name = preview:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    local name = preview:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     name:SetPoint("TOPLEFT", frame, "TOPLEFT", nameLeft, -(PREVIEW_TOP + 5))
     name:SetWidth(WIDTH - nameLeft - PAD)
     name:SetJustifyH("LEFT")
     self.nameText = name
-    local count = preview:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local count = preview:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
     count:SetPoint("TOPLEFT", frame, "TOPLEFT", nameLeft, -(PREVIEW_TOP + 23))
     count:SetWidth(WIDTH - nameLeft - PAD)
     count:SetJustifyH("LEFT")
@@ -333,7 +333,7 @@ function IconPicker:Build()
     searchBox:SetScript("OnEditFocusLost", Search_OnFocusLost)
     self.fieldSlice = Theme.CreateSlice(searchBox, "BACKGROUND")
     self.fieldSlice:SetPiece("field-normal")
-    local placeholder = searchBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local placeholder = searchBox:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
     placeholder:SetPoint("LEFT", searchBox, "LEFT", 8, 0)
     placeholder:SetTextColor(unpack(Theme.colors.dim))
     placeholder:SetText("Search icons (e.g. frost)")
@@ -354,7 +354,7 @@ function IconPicker:Build()
         self.cells[slotIndex] = cell
     end
 
-    local empty = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    local empty = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     empty:SetPoint("CENTER", frame, "TOPLEFT", PAD + GRID_WIDTH / 2, -(GRID_TOP + GRID_HEIGHT / 2))
     empty:SetTextColor(unpack(Theme.colors.dim))
     empty:SetText("No icons match")
@@ -442,7 +442,7 @@ function IconPicker:UpdateSelection()
         self.previewIcon:SetTexCoord(ICON_ZOOM, 1 - ICON_ZOOM, ICON_ZOOM, 1 - ICON_ZOOM)
         self.previewIcon:SetVertexColor(1, 1, 1, 1)
         self.nameText:SetText(fileName(path))
-        self.nameText:SetTextColor(1, 1, 1)
+        self.nameText:SetTextColor(unpack(Theme.colors.text))
     else
         self.previewIcon:SetTexture(BLACK_SQUARE)
         self.previewIcon:SetTexCoord(0, 1, 0, 1)

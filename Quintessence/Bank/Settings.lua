@@ -35,6 +35,8 @@ It holds what would crowd the bank's window:
   Macro window
     [x] /macro and the game menu's Macros open the Macro Bank
   Saving
+    [x] Save edits on leaving a macro or template   (Bank:SaveOnLeave;
+        the bank window and the Compiler)
     [ ] Save new macros to the bank       (opt-in: Bank:AutoSave)
   Action bars
     [x] Put the bars back when a loadout is applied   (Loadouts:BarsOn)
@@ -81,7 +83,7 @@ local CLOSE_W = 88
 local CONTENT_W = WIDTH - 2 * PAD
 
 local CAPTION_COLOR = "|cff99ccff"
-local DIM_COLOR = "|cff808080"
+local DIM_COLOR = Theme.ShadeCode(0.5)
 
 local USES = { { "login", "On login" }, { "primary", "Primary talents" }, { "secondary", "Secondary talents" } }
 local PAGES = { { "loadout", "Loadout" }, { "bank", "Bank" } }
@@ -92,7 +94,9 @@ local TOP_OFFSET = 90           -- its top under the bank window's
 -- The Bank tab's switches: under their caption; on unless switched off,
 -- except where `optIn`.
 local OPTIONS = {
-    { caption = "Saving", key = "autoBank", optIn = true, label = "Save new macros to the bank",
+    { caption = "Saving", key = "saveOnLeave", label = "Save edits on leaving a macro or template",
+        note = "Here and in the Compiler, and on closing the window. Off: ask." },
+    { key = "autoBank", optIn = true, label = "Save new macros to the bank",
         note = "Into the category their tab was loaded from." },
     { caption = "Action bars", key = "restoreBars", label = "Put the bars back when a loadout is applied" },
     { key = "seedBars", label = "Start a new character's bars from a classmate's" },
@@ -264,7 +268,7 @@ local function caption(self, text, x, y)
     self.captionCount = self.captionCount + 1
     local line = self.captions[self.captionCount]
     if not line then
-        line = self.texts:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        line = self.texts:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalSmall")
         line:SetJustifyH("LEFT")
         self.captions[self.captionCount] = line
     end
@@ -296,7 +300,7 @@ local function row(self, text, y, tip, onClick)
     self.rowCount = self.rowCount + 1
     local entry = self.rows[self.rowCount]
     if not entry then
-        local line = self.texts:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        local line = self.texts:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
         line:SetJustifyH("LEFT")
         line:SetWidth(CONTENT_W - LABEL_W - X_SIZE - X_GAP)
         local remove = makeButton(self.frame, "x", X_SIZE, nil)
@@ -575,7 +579,7 @@ function BankSettings:RefreshLoadout(y, name, loadout)
             addon.Dialog:Show("QMB_LOADOUT_TALENT", name, { name = name })
         end)
         y = y + ROW_H + GAP
-        self.ruleNote = self.ruleNote or self.texts:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        self.ruleNote = self.ruleNote or self.texts:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
         local note = self.ruleNote
         note:ClearAllPoints()
         note:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -y)

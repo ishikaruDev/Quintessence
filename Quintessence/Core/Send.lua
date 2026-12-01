@@ -57,7 +57,7 @@ Send.SEEN_TIMEOUT, Send.ANSWER_TIMEOUT, Send.MAX_SIZE = SEEN_TIMEOUT, ANSWER_TIM
 
 local NAME_COLOR = "|cffffd100"
 local KIND_NAMES = { template = "template", macro = "macro" }
-local TEMPLATE_COLOR = "|cffffffff"
+local TEMPLATE_COLOR = Theme.ShadeCode(1)
 
 local function className(scope)
     if scope == "GENERAL" then
@@ -503,7 +503,7 @@ function Send:BuildPrompt()
     frame.tab = tab
 
     -- On the body (a child frame, drawn over the prompt frame itself).
-    local text = body:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    local text = body:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     text:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -TEXT_TOP)
     text:SetWidth(WIDTH - 2 * PAD)
     text:SetJustifyH("LEFT")

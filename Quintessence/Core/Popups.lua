@@ -188,7 +188,7 @@ function Dialog:Build()
     self.tab = tab
 
     -- On the body (a child frame, drawn over the dialog frame itself).
-    local text = body:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    local text = body:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     text:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -TEXT_TOP)
     text:SetWidth(WIDTH - 2 * PAD)
     text:SetJustifyH("LEFT")
@@ -614,7 +614,7 @@ local function rowFor(self, slot)
         check:SetPoint("LEFT", row, "LEFT", ROW_PAD_X - 6, 0)
         check:Hide()
         row.check = check
-        local label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        local label = row:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
         label:SetJustifyH("LEFT")
         row.label = label
         local highlight = row:CreateTexture(nil, "HIGHLIGHT")
@@ -649,10 +649,10 @@ function Menu:Refresh()
         row.label:SetText(item.text or "")
         if item.disabled then
             row:Disable()
-            row.label:SetTextColor(0.5, 0.5, 0.5)
+            row.label:SetTextColor(unpack(Theme.colors.disabled))
         else
             row:Enable()
-            row.label:SetTextColor(1, 1, 1)
+            row.label:SetTextColor(unpack(Theme.colors.text))
         end
         if self.isList and (index == self.selected or item.checked) then
             row.check:Show()

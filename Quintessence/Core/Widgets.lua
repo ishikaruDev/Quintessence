@@ -36,6 +36,14 @@ local STYLES = {
 }
 addon.ButtonStyles = STYLES
 
+-- The label on its plate (Theme.LabelY), at the style's textOffset across.
+local function placeLabel(self)
+    local spec = STYLES[self.style] or STYLES.normal
+    self.label:ClearAllPoints()
+    self.label:SetPoint("TOP", self.frame, "TOP", spec.textOffset or 0,
+        Theme.LabelY(self.label, math.floor((self.frame:GetHeight() or HEIGHT) + 0.5)))
+end
+
 local function UpdateLook(self)
     local style = STYLES[self.style] or STYLES.normal
     local piece
@@ -109,6 +117,10 @@ local methods = {
         return self.text
     end,
 
+    ["OnHeightSet"] = function(self)
+        placeLabel(self)
+    end,
+
     ["SetDisabled"] = function(self, disabled)
         self.disabled = disabled and true or false
         if self.disabled then
@@ -124,8 +136,7 @@ local methods = {
     ["SetStyle"] = function(self, style)
         self.style = STYLES[style] and style or "normal"
         local spec = STYLES[self.style]
-        self.label:ClearAllPoints()
-        self.label:SetPoint("CENTER", self.frame, "CENTER", spec.textOffset or 0, 0)
+        placeLabel(self)
         if spec.size then
             self:SetWidth(spec.size)
             self:SetHeight(spec.size)
@@ -151,14 +162,14 @@ local function Constructor()
     -- Live label on the blank face. The font string is created explicitly:
     -- a template-less 3.3.5 Button has none of its own.
     local label = frame:CreateFontString(nil, "OVERLAY")
-    label:SetFontObject(GameFontHighlight)
+    label:SetFontObject(QuintessenceFontButton)
     if frame.SetFontString then
         frame:SetFontString(label)
     end
     if frame.SetNormalFontObject then
-        frame:SetNormalFontObject(GameFontHighlight)
-        frame:SetHighlightFontObject(GameFontHighlight)
-        frame:SetDisabledFontObject(GameFontDisable)
+        frame:SetNormalFontObject(QuintessenceFontButton)
+        frame:SetHighlightFontObject(QuintessenceFontButton)
+        frame:SetDisabledFontObject(QuintessenceFontDisable)
     end
     if frame.SetPushedTextOffset then
         frame:SetPushedTextOffset(1, -1)
@@ -270,8 +281,8 @@ do
         button:SetScript("OnLeave", Tab_OnLeave)
         button.obj = self
         button.slice = Theme.CreateSlice(button, "BACKGROUND")
-        local label = button:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        label:SetPoint("CENTER", button, "CENTER", 0, -1)
+        local label = button:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
+        label:SetPoint("TOP", button, "TOP", 0, Theme.LabelY(label, TAB_HEIGHT) - 1)
         button.label = label
         TabLook(button)
         return button
@@ -503,11 +514,11 @@ do
         plate:SetPoint("LEFT", frame, "LEFT", 0, 0)
         local slice = Theme.CreateSlice(plate, "BACKGROUND")
         slice:SetPiece("heading-plate")
-        local label = plate:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        local label = plate:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalLarge")
         label:SetPoint("LEFT", plate, "LEFT", PLATE_PAD_LEFT, TEXT_LIFT)
         local fontFile, _, fontFlags
-        if GameFontNormalLarge and GameFontNormalLarge.GetFont then
-            fontFile, _, fontFlags = GameFontNormalLarge:GetFont()
+        if QuintessenceFontNormalLarge and QuintessenceFontNormalLarge.GetFont then
+            fontFile, _, fontFlags = QuintessenceFontNormalLarge:GetFont()
         end
         if fontFile and label.SetFont then
             label:SetFont(fontFile, FONT_SIZE, fontFlags)
@@ -1012,7 +1023,7 @@ do
         -- A font object first, so a client without the title font still
         -- shows the text.
         local titletext = title:CreateFontString(nil, "OVERLAY")
-        titletext:SetFontObject(GameFontNormalLarge)
+        titletext:SetFontObject(QuintessenceFontNormalLarge)
         if titletext.SetFont then
             titletext:SetFont(Theme.TITLE_FONT, Theme.TITLE_FONT_SIZE)
         end

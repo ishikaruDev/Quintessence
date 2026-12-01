@@ -118,11 +118,11 @@ do
             if self.disabled then
                 editbox:EnableMouse(false)
                 editbox:ClearFocus()
-                editbox:SetTextColor(0.5, 0.5, 0.5)
-                self.label:SetTextColor(0.5, 0.5, 0.5)
+                editbox:SetTextColor(unpack(Theme.colors.disabled))
+                self.label:SetTextColor(unpack(Theme.colors.disabled))
             else
                 editbox:EnableMouse(true)
-                editbox:SetTextColor(1, 1, 1)
+                editbox:SetTextColor(unpack(Theme.colors.text))
                 self.label:SetTextColor(unpack(Theme.colors.label))
             end
         end,
@@ -195,7 +195,7 @@ do
         -- The box draws its own field art: it is its own visible region.
         editbox.backdrop = editbox
 
-        local label = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        local label = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalSmall")
         label:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -2)
         label:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, -2)
         label:SetJustifyH("LEFT")
@@ -396,12 +396,12 @@ do
                 Close(self)
                 self.box:Disable()
                 self.chevron:Disable()
-                self.text:SetTextColor(0.5, 0.5, 0.5)
-                self.label:SetTextColor(0.5, 0.5, 0.5)
+                self.text:SetTextColor(unpack(Theme.colors.disabled))
+                self.label:SetTextColor(unpack(Theme.colors.disabled))
             else
                 self.box:Enable()
                 self.chevron:Enable()
-                self.text:SetTextColor(1, 1, 1)
+                self.text:SetTextColor(unpack(Theme.colors.text))
                 self.label:SetTextColor(unpack(Theme.colors.label))
             end
         end,
@@ -423,7 +423,7 @@ do
         frame:Hide()
         frame:SetScript("OnHide", Frame_OnHide)
 
-        local label = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        local label = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalSmall")
         label:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -2)
         label:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, -2)
         label:SetJustifyH("LEFT")
@@ -449,9 +449,9 @@ do
         local slice = Theme.CreateSlice(box, "BACKGROUND")
         slice:SetPiece("field-normal")
 
-        local text = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        text:SetPoint("LEFT", box, "LEFT", FIELD_TEXT_INSET, 0)
-        text:SetPoint("RIGHT", box, "RIGHT", -4, 0)
+        local text = box:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
+        text:SetPoint("TOPLEFT", box, "TOPLEFT", FIELD_TEXT_INSET, Theme.LabelY(text, FIELD_HEIGHT))
+        text:SetPoint("TOPRIGHT", box, "TOPRIGHT", -4, Theme.LabelY(text, FIELD_HEIGHT))
         text:SetJustifyH("LEFT")
 
         local widget = {
@@ -544,10 +544,10 @@ do
             self.disabled = disabled and true or false
             if self.disabled then
                 self.frame:Disable()
-                self.text:SetTextColor(0.5, 0.5, 0.5)
+                self.text:SetTextColor(unpack(Theme.colors.disabled))
             else
                 self.frame:Enable()
-                self.text:SetTextColor(1, 1, 1)
+                self.text:SetTextColor(unpack(Theme.colors.text))
             end
             UpdateLook(self)
         end,
@@ -574,7 +574,7 @@ do
         check:SetPoint("CENTER", box, "CENTER", 1, 1)
         Theme.SetPiece(check, "check-mark")
 
-        local text = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        local text = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
         text:SetJustifyH("LEFT")
         text:SetPoint("LEFT", box, "RIGHT", 6, 0)
         text:SetPoint("RIGHT", frame, "RIGHT", 0, 0)

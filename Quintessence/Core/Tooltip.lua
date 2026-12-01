@@ -106,7 +106,7 @@ function Tooltip:Layout()
             self.fontStrings[index] = fontString
         end
         local heading = index == 1
-        fontString:SetFontObject(heading and GameFontNormal or GameFontHighlightSmall)
+        fontString:SetFontObject(heading and QuintessenceFontNormal or QuintessenceFontHighlightSmall)
         local color = line.color or (heading and Theme.colors.title or Theme.colors.text)
         fontString:SetTextColor(color[1], color[2], color[3])
         fontString:SetWidth(0)
