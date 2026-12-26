@@ -2,7 +2,7 @@ local addon = WMacroCompiler
 local Macros = addon.Macros
 
 --[[-----------------------------------------------------------------------------
-Bank (addon.Bank): the store of plain macros (bank-plan.md, phase 3). No
+Bank (addon.Bank): the store of plain macros. No
 frames; the window is Bank/UI.lua.
 
 A bank macro is a record in QuintessenceBankDB.macros[id]:
@@ -86,6 +86,8 @@ first one made.
   SetCategoryCollapsed(section, name ...): as the compiler's. Deleting a
   category never deletes macros: they become Unsorted.
   Bank:ImportMacroBank(data)  -> macros, categories added (MacroBankDB)
+  Bank:FreeName(section, name) -> name, or "name 2"... free in the section
+  Bank.NumberedName(name, taken) -> the same against a set of lowercased names
   Bank.FitName(name)          -> the name cut to a macro name's length
   Bank:FindCategory(section, name) -> the category of that name, any case
                               (and cut as an import cuts it), or nil
@@ -710,13 +712,13 @@ end
 
 -- Whether edits are saved on leaving a macro (the bank window) or a
 -- template (the Compiler), or on closing its window, rather than asked
--- about: on unless switched off (the settings' Bank tab).
+-- about: on unless switched off (the settings' Macro bank).
 function Bank:SaveOnLeave()
     return Macros.db == nil or Macros.db.settings.saveOnLeave ~= false
 end
 
 -- Whether new macros (the bank window's, the Compiler's Make Macro) go
--- into the bank by themselves: opt-in (the settings' Bank tab).
+-- into the bank by themselves: opt-in (the settings' Macro bank).
 function Bank:AutoSave()
     return Macros.db ~= nil and Macros.db.settings.autoBank == true
 end
@@ -1116,6 +1118,11 @@ function Bank:FreeName(section, name)
             taken[record.name:lower()] = true
         end
     end
+    return Bank.NumberedName(name, taken)
+end
+
+-- As FreeName, against `taken` (lowercased names -> true).
+function Bank.NumberedName(name, taken)
     if not taken[name:lower()] then
         return name
     end

@@ -1,6 +1,7 @@
 local addon = WMacroCompiler
 local AceGUI = LibStub("AceGUI-3.0")
 local Theme = addon.Theme
+local HEADING_GAP = Theme.HEADING_RISE - Theme.HEADING_HEIGHT
 
 --[[-----------------------------------------------------------------------------
 WMC-TextArea widget: a multi-line text box (template source, compiled
@@ -21,9 +22,9 @@ included it spans exactly the box's height. It is hidden while the text
 fits. Its column is always reserved, so the box keeps one width and text
 never re-wraps when the bar appears.
 
-Methods: SetLabel, SetSectionTab (a gold tab instead of a plain label),
+Methods: SetLabel, SetHeading (a gold heading instead of a plain label),
 SetText, GetText, SetNumLines, SetReadOnly, SetFocus, ClearFocus,
-HighlightText, SetMaxLetters, SetRightReserve, SetOverlay, DisableButton (no-op; there is no accept
+HighlightText, SetMaxLetters, SetRightReserve, SetBarInside, SetOverlay, DisableButton (no-op; there is no accept
 button), SetHighlighter, SetHighlightContext, ApplyHighlight,
 GetCursorOffset, ReplaceText.
 Field: editBox (the raw EditBox).
@@ -47,18 +48,15 @@ local Type, Version = "WMC-TextArea", 2
 
 local LINE_HEIGHT = 14
 local LABEL_GAP = 4      -- between the label's baseline area and the box
--- A section tab sits partly on the box's top edge: its lower 8 units
--- overlap the box, so the tab rests on the panel's rim (the rim is the
--- panel art's top 1-3 rows).
-local TAB_OVERLAP = 8
+-- A section tab sits partly on the box's top edge, resting on its rim.
 local BOX_PADDING = 8    -- text inset inside the box (clear of its corners)
--- The scrollbar column right of the box (shared with WMC-Section through
--- Theme.BOX_RIGHT_INSET, so every editor block has the same right edge).
+-- The scrollbar column right of the box (Theme.BOX_RIGHT_INSET wide).
 local BAR_GAP = Theme.TEXTAREA_BAR_GAP         -- between the box and its scrollbar
 local BAR_WIDTH = Theme.SCROLLBAR_WIDTH
 local BAR_RIGHT_MARGIN = Theme.TEXTAREA_BAR_MARGIN -- keeps the arrows clear of a clipping parent's edge
 
 -- Seconds of typing inactivity before the box is recolored.
+local BAR_INSET = 6 -- a bar inside the box (SetBarInside), from its edges
 local HIGHLIGHT_DELAY = 0.15
 
 -- Global names are only needed by UIPanelScrollFrameTemplate (its scripts
@@ -138,10 +136,9 @@ local function RawOffset(raw, offset)
 end
 
 --[[ Scripts ]]
-local function OnCursorChanged(self, _, y, _, cursorHeight)                      -- EditBox
-    self.obj:Fire("OnCursorChanged")
-    local scrollFrame = self.obj.scrollFrame
-    y = -y
+-- Scrolls just enough to show the cursor, `y` units below the text's top.
+local function ShowCursor(widget, y, cursorHeight)
+    local scrollFrame = widget.scrollFrame
     local offset = scrollFrame:GetVerticalScroll()
     if y < offset then
         scrollFrame:SetVerticalScroll(y)
@@ -150,6 +147,32 @@ local function OnCursorChanged(self, _, y, _, cursorHeight)                     
         if y > offset then
             scrollFrame:SetVerticalScroll(y)
         end
+    end
+end
+
+local function OnCursorChanged(self, _, y, _, cursorHeight)                      -- EditBox
+    local widget = self.obj
+    widget:Fire("OnCursorChanged")
+    widget.cursorY, widget.cursorHeight = -y, cursorHeight
+    ShowCursor(widget, -y, cursorHeight)
+end
+
+-- A replaced text (ReplaceText) is laid out by the client a frame later.
+-- Until then the scrollbar still ends where the old text did, and cuts a
+-- scroll past it short, which near the bottom leaves the cursor below the
+-- view. So the scroll is set again over the next frames.
+local SETTLE_FRAMES = 2
+
+local function SettleTimer_OnUpdate(frame)
+    local widget = frame.obj
+    widget.scrollFrame:SetVerticalScroll(
+        math.min(frame.scroll, math.max(0, widget.scrollFrame:GetVerticalScrollRange() or 0)))
+    if widget.cursorY and widget.editBox:HasFocus() then
+        ShowCursor(widget, widget.cursorY, widget.cursorHeight or 0)
+    end
+    frame.left = frame.left - 1
+    if frame.left <= 0 then
+        frame:Hide()
     end
 end
 
@@ -324,11 +347,14 @@ local function OnScrollRangeChanged(self, _, yrange)                            
     yrange = yrange or self:GetVerticalScrollRange()
     local bar = self.obj.scrollBar
     if math.floor(yrange or 0) > 0 then
+        local view = self:GetHeight() or 0
+        Theme.SetThumbShare(bar, view / (view + yrange))
         bar:Show()
     else
         bar:Hide()
         self:SetVerticalScroll(0)
     end
+    self.obj:PlaceOverlay()
     UpdateHitRect(self.obj)
 end
 
@@ -343,14 +369,20 @@ end
 local function AnchorScrollBar(self)
     local bar, box = self.scrollBar, self.box
     local up, down = self.upButton, self.downButton
-    local upHeight = up and up:GetHeight() or 16
-    local downHeight = down and down:GetHeight() or 16
+    local upHeight = up and up:GetHeight() or Theme.SCROLL_ARROW_HEIGHT
+    local downHeight = down and down:GetHeight() or Theme.SCROLL_ARROW_HEIGHT
     local column = math.max(BAR_WIDTH, up and up:GetWidth() or 0, down and down:GetWidth() or 0)
-    box:SetPoint("BOTTOMRIGHT", self.frame, "BOTTOMRIGHT", -(BAR_GAP + column + BAR_RIGHT_MARGIN), 0)
+    box:SetPoint("BOTTOMRIGHT", self.frame, "BOTTOMRIGHT",
+        self.barInside and 0 or -(BAR_GAP + column + BAR_RIGHT_MARGIN), 0)
     -- The track is as wide as the arrows, like every other scrollbar.
     bar:ClearAllPoints()
-    bar:SetPoint("TOPLEFT", box, "TOPRIGHT", BAR_GAP, -upHeight)
-    bar:SetPoint("BOTTOMLEFT", box, "BOTTOMRIGHT", BAR_GAP, downHeight)
+    if self.barInside then
+        bar:SetPoint("TOPRIGHT", box, "TOPRIGHT", -BAR_INSET, -BAR_INSET - upHeight)
+        bar:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -BAR_INSET, BAR_INSET + downHeight)
+    else
+        bar:SetPoint("TOPLEFT", box, "TOPRIGHT", BAR_GAP, -upHeight)
+        bar:SetPoint("BOTTOMLEFT", box, "BOTTOMRIGHT", BAR_GAP, downHeight)
+    end
     bar:SetWidth(column)
     if up then
         up:ClearAllPoints()
@@ -364,8 +396,8 @@ end
 
 local function Layout(self)
     local labelHeight = 0
-    if self.tabText and self.tabText ~= "" then
-        labelHeight = Theme.SECTION_TAB_HEIGHT - TAB_OVERLAP
+    if self.headingText and self.headingText ~= "" then
+        labelHeight = Theme.HEADING_RISE
     elseif self.labelText and self.labelText ~= "" then
         -- Measured from the font, so descenders ("p", "g") are never clipped.
         labelHeight = math.ceil(self.label:GetStringHeight() or 10) + LABEL_GAP
@@ -386,11 +418,12 @@ local methods = {
         self.highlightKey = nil
         self.highlightTimer:Hide()
         self.numlines = 4
-        self.tabText = nil
-        self.tab:Hide()
+        self.headingText = nil
+        self.heading:Hide()
         self:SetLabel("")
         self:SetText("")
         self:SetWidth(200)
+        self.barInside = nil
         self:SetRightReserve(0)
         self.editBox:SetFontObject(Theme.TextFont())
         self.editBox:SetMaxLetters(0)
@@ -399,6 +432,7 @@ local methods = {
     ["OnRelease"] = function(self)
         self:ClearFocus()
         self.highlightTimer:Hide()
+        self.settleTimer:Hide()
         self.highlighter = nil
         self:SetOverlay(nil)
     end,
@@ -464,7 +498,7 @@ local methods = {
     ["SetLabel"] = function(self, text)
         self.labelText = text or ""
         self.label:SetText(self.labelText)
-        if self.labelText ~= "" and not (self.tabText and self.tabText ~= "") then
+        if self.labelText ~= "" and not (self.headingText and self.headingText ~= "") then
             self.label:Show()
         else
             self.label:Hide()
@@ -472,16 +506,16 @@ local methods = {
         Layout(self)
     end,
 
-    -- A gold section tab on the box's top-left corner instead of a plain
-    -- label ("COMPILED PREVIEW"). nil or "" removes it.
-    ["SetSectionTab"] = function(self, text)
-        self.tabText = text or ""
-        if self.tabText ~= "" then
-            self.tab:SetText(self.tabText)
-            self.tab:Show()
+    -- A gold heading over the box instead of a plain label, and a grey note
+    -- after it. nil or "" removes it.
+    ["SetHeading"] = function(self, text, note)
+        self.headingText = text or ""
+        if self.headingText ~= "" then
+            self.heading:SetText(self.headingText, note)
+            self.heading:Show()
             self.label:Hide()
         else
-            self.tab:Hide()
+            self.heading:Hide()
             if self.labelText and self.labelText ~= "" then
                 self.label:Show()
             end
@@ -498,12 +532,20 @@ local methods = {
         scrollFrame:SetPoint("BOTTOMRIGHT", self.box, "BOTTOMRIGHT", -(BOX_PADDING + (units or 0)), BOX_PADDING)
     end,
 
+    -- The scrollbar inside the box, which then takes the widget's whole
+    -- width; the text always keeps clear of its column.
+    ["SetBarInside"] = function(self, inside)
+        self.barInside = inside and true or nil
+        self:SetRightReserve(inside and BAR_WIDTH + BAR_INSET or 0)
+        AnchorScrollBar(self)
+    end,
+
     -- A frame of its owner's drawn in the box's top right corner (the
     -- Compiler's icons), the text kept clear of its width plus `inset`;
     -- hidden and let go when the widget is released (the pool hands the
     -- box to someone else). nil: none. width: the frame's (default its
-    -- GetWidth).
-    ["SetOverlay"] = function(self, frame, inset, width)
+    -- GetWidth). top: from the box's top (default `inset`).
+    ["SetOverlay"] = function(self, frame, inset, width, top)
         local old = self.overlay
         if old and old ~= frame then
             old:Hide()
@@ -515,12 +557,23 @@ local methods = {
             return
         end
         inset = inset or 0
+        self.overlayInset, self.overlayTop = inset, top or inset
         frame:SetParent(self.box)
-        frame:ClearAllPoints()
-        frame:SetPoint("TOPRIGHT", self.box, "TOPRIGHT", -inset, -inset)
+        self:PlaceOverlay()
         frame:SetFrameLevel(self.box:GetFrameLevel() + 5)
         frame:Show()
-        self:SetRightReserve((width or frame:GetWidth()) + inset)
+        self:SetRightReserve((width or frame:GetWidth()) + inset + (self.barInside and BAR_WIDTH or 0))
+    end,
+
+    -- A bar inside the box takes the corner: the overlay moves left of it.
+    ["PlaceOverlay"] = function(self)
+        local frame = self.overlay
+        if not frame then
+            return
+        end
+        local bar = self.barInside and self.scrollBar:IsShown() and BAR_WIDTH or 0
+        frame:ClearAllPoints()
+        frame:SetPoint("TOPRIGHT", self.box, "TOPRIGHT", -self.overlayInset - bar, -self.overlayTop)
     end,
 
     ["SetNumLines"] = function(self, lines)
@@ -531,6 +584,7 @@ local methods = {
     ["SetText"] = function(self, text)
         self.text = text or ""
         self.highlightTimer:Hide()
+        self.settleTimer:Hide()
         local shown = self.text
         if self.highlighter then
             shown = self.highlighter(self.text, self.highlightContext) or self.text
@@ -556,11 +610,15 @@ local methods = {
     -- the `lineShift` lines inserted above it, instead of jumping to the top.
     ["ReplaceText"] = function(self, text, cursor, lineShift)
         local scroll = self.scrollFrame:GetVerticalScroll() or 0
+        self.cursorY = nil
         self:SetText(text)
         local raw = self.editBox:GetText() or ""
         self.editBox:SetCursorPosition(self.highlighter and RawOffset(raw, cursor) or cursor)
-        self.scrollFrame:SetVerticalScroll(math.max(0, scroll + (lineShift or 0) * LINE_HEIGHT))
+        local target = math.max(0, scroll + (lineShift or 0) * LINE_HEIGHT)
+        self.scrollFrame:SetVerticalScroll(target)
         UpdateHitRect(self)
+        self.settleTimer.scroll, self.settleTimer.left = target, SETTLE_FRAMES
+        self.settleTimer:Show()
     end,
 
     -- Always the plain text: color codes are a display detail of this box.
@@ -614,11 +672,12 @@ local function Constructor()
     box:EnableMouse(true)
     local panel = Theme.CreatePanel(box)
 
-    -- Above the box, so the tab sits on the panel's top edge.
-    local tab = Theme.CreateSectionTab(frame)
-    tab:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-    tab:SetFrameLevel(box:GetFrameLevel() + 3)
-    tab:Hide()
+    -- The box's own child, so the heading always stands over the panel.
+    local heading = Theme.CreateHeading(box, true)
+    heading:SetPoint("BOTTOMLEFT", box, "TOPLEFT", 0, HEADING_GAP)
+    heading:SetPoint("BOTTOMRIGHT", box, "TOPRIGHT", 0, HEADING_GAP)
+    heading:SetFrameLevel(box:GetFrameLevel() + 3)
+    heading:Hide()
 
     local scrollFrame = CreateFrame("ScrollFrame", name .. "ScrollFrame", box, "UIPanelScrollFrameTemplate")
     scrollFrame.scrollBarHideable = 1
@@ -664,7 +723,7 @@ local function Constructor()
     local widget = {
         frame = frame,
         label = label,
-        tab = tab,
+        heading = heading,
         box = box,
         panel = panel,
         scrollFrame = scrollFrame,
@@ -687,6 +746,12 @@ local function Constructor()
     highlightTimer:SetScript("OnUpdate", HighlightTimer_OnUpdate)
     highlightTimer.obj = widget
     widget.highlightTimer = highlightTimer
+
+    local settleTimer = CreateFrame("Frame", nil, frame)
+    settleTimer:Hide()
+    settleTimer:SetScript("OnUpdate", SettleTimer_OnUpdate)
+    settleTimer.obj = widget
+    widget.settleTimer = settleTimer
 
     -- Hiding the box (window closed, editor redrawn) gives focus back.
     frame:SetScript("OnHide", function()

@@ -3,7 +3,7 @@ local Theme = addon.Theme
 
 --[[-----------------------------------------------------------------------------
 Tooltip (addon.Tooltip): WMC's own hover tooltip, in the theme's look (the
-panel box and soft shadow of WMC's menu), so it looks the same whatever skin
+thin frame and soft shadow of WMC's menu), so it looks the same whatever skin
 another addon (ElvUI...) puts on the shared GameTooltip. Used inside WMC's
 windows; the minimap button keeps GameTooltip, to match the minimap's other
 buttons.
@@ -27,8 +27,8 @@ box until the next hover.
 local Tooltip = { lines = {} }
 addon.Tooltip = Tooltip
 
-local PAD_X = 10
-local PAD_Y = 8
+local PAD_X = 12
+local PAD_Y = 10
 local LINE_GAP = 2
 local MAX_WIDTH = 280
 local OFFSET = 4
@@ -46,8 +46,7 @@ function Tooltip:Build()
     frame:Hide()
     frame:SetFrameStrata("TOOLTIP")
     frame:SetClampedToScreen(true)
-    self.shadow = Theme.CreateShadow(frame, 12, 3, 3)
-    self.panel = Theme.CreatePanel(frame)
+    self.page = Theme.CreatePopupPage(frame, "slim")
     frame:SetScript("OnUpdate", function()
         if not (self.owner and self.owner:IsVisible()) then
             self:Hide()
@@ -107,7 +106,7 @@ function Tooltip:Layout()
         end
         local heading = index == 1
         fontString:SetFontObject(heading and QuintessenceFontNormal or QuintessenceFontHighlightSmall)
-        local color = line.color or (heading and Theme.colors.title or Theme.colors.text)
+        local color = line.color or (heading and Theme.colors.heading or Theme.colors.text)
         fontString:SetTextColor(color[1], color[2], color[3])
         fontString:SetWidth(0)
         fontString:SetText(line.text)

@@ -11,13 +11,14 @@ to AceGUI's shared, pooled widgets).
 -------------------------------------------------------------------------------]]
 
 local LABEL_HEIGHT = 18
-local FIELD_HEIGHT = 24
+local FIELD_HEIGHT = 26
 local FIELD_TEXT_INSET = 8
+local SIDE_GAP = 6 -- between a field and its side button
 
 --[[-----------------------------------------------------------------------------
 WMC-EditBox: a one-line field with an optional label above it.
 
-Layout, top to bottom: [label 18][field 24]. The input box itself carries
+Layout, top to bottom: [label 18][field 26]. The input box itself carries
 the field art, so it is also its own visible region: `editbox.backdrop`
 points at it, which lets UI.lua glue buttons to the field's exact edges
 (anchorToBox). `boxLeft` (0) is the box's x offset in the widget, used when
@@ -49,11 +50,14 @@ do
             self.lasttext = value
             self:Fire("OnTextChanged", value)
         end
+        self:ShowPlaceholder()
     end
 
     local function EditBox_OnFocusGained(editbox)
         local self = editbox.obj
-        self.slice:SetPiece("field-focus")
+        self.focused = true
+        self:ShowPlaceholder()
+        self.slice:SetPiece(self.fieldPiece .. "-focus")
         if AceGUI.SetFocus then
             AceGUI:SetFocus(self)
         end
@@ -61,7 +65,9 @@ do
 
     local function EditBox_OnFocusLost(editbox)
         local self = editbox.obj
-        self.slice:SetPiece("field-normal")
+        self.slice:SetPiece(self.fieldPiece .. "-normal")
+        self.focused = nil
+        self:ShowPlaceholder()
         editbox:HighlightText(0, 0)
         if AceGUI.FocusedWidget == self then
             AceGUI.FocusedWidget = nil
@@ -81,14 +87,35 @@ do
             self:SetWidth(200)
             self:SetDisabled(false)
             self:SetLabel()
+            self:SetPlaceholder()
             self:SetText()
             self:SetMaxLetters(0)
-            self.slice:SetPiece("field-normal")
+            self:SetSearch(false)
+        end,
+
+        -- What an empty field says, in grey, until it is typed in.
+        ["SetPlaceholder"] = function(self, text)
+            self.placeholder:SetText(text or "")
+            self:ShowPlaceholder()
+        end,
+
+        ["ShowPlaceholder"] = function(self)
+            if self.focused or (self.editbox:GetText() or "") ~= "" then
+                self.placeholder:Hide()
+            else
+                self.placeholder:Show()
+            end
         end,
 
         ["OnRelease"] = function(self)
             self.editbox:ClearFocus()
             self:SetSideButton(nil)
+        end,
+
+        -- A search field has art of its own.
+        ["SetSearch"] = function(self, search)
+            self.fieldPiece = search and "search-field" or "field"
+            self.slice:SetPiece(self.fieldPiece .. "-normal")
         end,
 
         ["SetSideButton"] = function(self, button)
@@ -106,7 +133,7 @@ do
                 button:ClearAllPoints()
                 button:SetPoint("BOTTOMRIGHT", self.frame, "BOTTOMRIGHT", 0, 0)
                 button:Show()
-                editbox:SetPoint("BOTTOMRIGHT", button, "BOTTOMLEFT", 0, 0)
+                editbox:SetPoint("BOTTOMRIGHT", button, "BOTTOMLEFT", -SIDE_GAP, 0)
             else
                 editbox:SetPoint("BOTTOMRIGHT", self.frame, "BOTTOMRIGHT", 0, 0)
             end
@@ -131,6 +158,7 @@ do
             self.lasttext = text or ""
             self.editbox:SetText(text or "")
             self.editbox:SetCursorPosition(0)
+            self:ShowPlaceholder()
         end,
 
         ["GetText"] = function(self)
@@ -195,20 +223,24 @@ do
         -- The box draws its own field art: it is its own visible region.
         editbox.backdrop = editbox
 
-        local label = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalSmall")
+        local label = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormal")
         label:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -2)
         label:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, -2)
         label:SetJustifyH("LEFT")
         label:SetHeight(LABEL_HEIGHT)
 
+        local placeholder = editbox:CreateFontString(nil, "OVERLAY", "QuintessenceFontNote")
+        placeholder:SetPoint("TOPLEFT", editbox, "TOPLEFT", FIELD_TEXT_INSET, Theme.LabelY(placeholder, FIELD_HEIGHT))
+
         local widget = {
             alignoffset = LABEL_HEIGHT + FIELD_HEIGHT / 2,
+            placeholder = placeholder,
             editbox = editbox,
             label = label,
             frame = frame,
             slice = Theme.CreateSlice(editbox, "BACKGROUND"),
             boxLeft = 0,
-            buttonGap = 6,
+            buttonGap = 9,
             type = Type,
         }
         for method, func in pairs(methods) do
@@ -347,8 +379,14 @@ do
             end
         end,
 
+        -- A disabled field is grey whatever colour its value carries.
         ["SetText"] = function(self, text)
-            self.text:SetText(text or "")
+            text = text or ""
+            self.shownText = text
+            if self.disabled then
+                text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            end
+            self.text:SetText(text)
         end,
 
         ["SetValue"] = function(self, value)
@@ -404,6 +442,7 @@ do
                 self.text:SetTextColor(unpack(Theme.colors.text))
                 self.label:SetTextColor(unpack(Theme.colors.label))
             end
+            self:SetText(self.shownText)
         end,
 
         ["ClearFocus"] = function(self)
@@ -423,14 +462,17 @@ do
         frame:Hide()
         frame:SetScript("OnHide", Frame_OnHide)
 
-        local label = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalSmall")
+        local label = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormal")
         label:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -2)
         label:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, -2)
         label:SetJustifyH("LEFT")
         label:SetHeight(LABEL_HEIGHT)
 
         local chevronWidth = Theme.PieceSize("chevron-normal")
-        local chevron = CreateFrame("Button", nil, frame)
+        local box = CreateFrame("Button", nil, frame)
+        -- The box's child: the field's art runs on under the arrow, and
+        -- frames of one level have no sure order.
+        local chevron = CreateFrame("Button", nil, box)
         chevron:SetWidth(chevronWidth)
         chevron:SetHeight(FIELD_HEIGHT)
         chevron:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
@@ -440,14 +482,15 @@ do
         Theme.SetButtonPiece(chevron, "Highlight", "chevron-hover")
         chevron:SetScript("OnClick", Box_OnClick)
 
-        local box = CreateFrame("Button", nil, frame)
         box:SetPoint("BOTTOMRIGHT", chevron, "BOTTOMLEFT", 0, 0)
         box:RegisterForClicks("LeftButtonUp")
         box:SetScript("OnClick", Box_OnClick)
         box:SetScript("OnEnter", Box_OnEnter)
         box:SetScript("OnLeave", Box_OnLeave)
         local slice = Theme.CreateSlice(box, "BACKGROUND")
-        slice:SetPiece("field-normal")
+        -- One field for the text and the arrow at its end.
+        slice:SetOutset(0, chevronWidth, 0, 0)
+        slice:SetPiece("dropdown")
 
         local text = box:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
         text:SetPoint("TOPLEFT", box, "TOPLEFT", FIELD_TEXT_INSET, Theme.LabelY(text, FIELD_HEIGHT))
@@ -477,7 +520,7 @@ do
 end
 
 --[[-----------------------------------------------------------------------------
-WMC-CheckBox: a brass square with a gold check, and a label.
+WMC-CheckBox: a sunk square with a gold check, and a label.
 Methods: SetLabel, SetValue, GetValue, SetDisabled.
 Callback: OnValueChanged(checked).
 -------------------------------------------------------------------------------]]
@@ -486,7 +529,7 @@ do
     local HEIGHT = 24
 
     local function UpdateLook(self)
-        Theme.SetPiece(self.box, self.disabled and "check-disabled" or "check-box")
+        Theme.SetPiece(self.box, self.disabled and "check-disabled" or self.hovered and "check-hover" or "check-box")
         if self.checked then
             self.check:Show()
             self.check:SetVertexColor(1, 1, 1, self.disabled and 0.5 or 1)
@@ -510,16 +553,21 @@ do
     end
 
     local function Control_OnEnter(frame)
+        frame.obj.hovered = true
+        UpdateLook(frame.obj)
         frame.obj:Fire("OnEnter")
     end
 
     local function Control_OnLeave(frame)
+        frame.obj.hovered = false
+        UpdateLook(frame.obj)
         frame.obj:Fire("OnLeave")
     end
 
     local methods = {
         ["OnAcquire"] = function(self)
             self.alignoffset = nil
+            self.hovered = false
             self:SetValue(false)
             self:SetLabel("")
             self:SetDisabled(false)
@@ -561,22 +609,20 @@ do
         frame:SetScript("OnEnter", Control_OnEnter)
         frame:SetScript("OnLeave", Control_OnLeave)
 
-        local boxWidth, boxHeight = Theme.PieceSize("check-box")
+        local boxWidth = Theme.PieceSize("check-box")
         local box = frame:CreateTexture(nil, "ARTWORK")
-        box:SetWidth(boxWidth)
-        box:SetHeight(boxHeight)
-        box:SetPoint("LEFT", frame, "LEFT", 0, 0)
+        Theme.PlacePiece(box, "check-box", frame, "LEFT")
 
         local checkWidth, checkHeight = Theme.PieceSize("check-mark")
         local check = frame:CreateTexture(nil, "OVERLAY")
         check:SetWidth(checkWidth)
         check:SetHeight(checkHeight)
-        check:SetPoint("CENTER", box, "CENTER", 1, 1)
+        check:SetPoint("CENTER", box, "CENTER", 0, 0)
         Theme.SetPiece(check, "check-mark")
 
         local text = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
         text:SetJustifyH("LEFT")
-        text:SetPoint("LEFT", box, "RIGHT", 6, 0)
+        text:SetPoint("LEFT", frame, "LEFT", boxWidth + 6, 0)
         text:SetPoint("RIGHT", frame, "RIGHT", 0, 0)
 
         local widget = {
@@ -598,13 +644,194 @@ do
 end
 
 --[[-----------------------------------------------------------------------------
+WMC-Slider: a horizontal brass slider, its track gold up to the thumb, with
+its value at the right. Drag the
+thumb, click the track, or turn the mouse wheel over it (one step).
+Methods: SetSliderValues(min, max, step), SetValue, GetValue,
+SetFormatter(function(value) -> text), SetDisabled, SetLabel (no-op).
+Callback: OnValueChanged(value), on every change made by the user.
+-------------------------------------------------------------------------------]]
+do
+    local Type, Version = "WMC-Slider", 1
+    local VALUE_W = 32  -- the value's text, right of the track
+    local GAP = 12
+    local FILL_INSET, FILL_HEIGHT = 2, 4
+    local HEIGHT = 24
+
+    local function round(self, value)
+        local low, high, step = self.min, self.max, self.step
+        value = math.max(low, math.min(high, value))
+        return low + math.floor((value - low) / step + 0.5) * step
+    end
+
+    local function UpdateText(self)
+        local formatter = self.formatter
+        self.valueText:SetText(formatter and formatter(self.value) or tostring(self.value))
+    end
+
+    local function SetThumb(self, piece)
+        self.thumb = Theme.SetThumbPiece(self.slider, piece) or self.thumb
+        self.fill:SetPoint("RIGHT", self.thumb, "CENTER", 0, 0)
+    end
+
+    -- Every move, the user's or SetValue's: only the user's fire.
+    local function Slider_OnValueChanged(frame, value)
+        local self = frame.obj
+        value = round(self, value)
+        if value == self.value then
+            return
+        end
+        self.value = value
+        UpdateText(self)
+        if not self.setting then
+            self:Fire("OnValueChanged", value)
+        end
+    end
+
+    local function Slider_OnMouseWheel(frame, delta)
+        local self = frame.obj
+        if self.disabled then
+            return
+        end
+        frame:SetValue(round(self, self.value + delta * self.step))
+    end
+
+    local function Slider_OnEnter(frame)
+        if not frame.obj.disabled then
+            SetThumb(frame.obj, "slider-thumb-hover")
+        end
+        frame.obj:Fire("OnEnter")
+    end
+
+    local function Slider_OnLeave(frame)
+        SetThumb(frame.obj, "slider-thumb")
+        frame.obj:Fire("OnLeave")
+    end
+
+    local methods = {
+        ["OnAcquire"] = function(self)
+            self.formatter = nil
+            self:SetWidth(200)
+            self:SetHeight(HEIGHT)
+            self:SetSliderValues(0, 100, 1)
+            self:SetValue(0)
+            self:SetDisabled(false)
+        end,
+
+        ["SetLabel"] = function()
+        end,
+
+        ["SetSliderValues"] = function(self, low, high, step)
+            self.min, self.max, self.step = low, high, step or 1
+            self.setting = true
+            self.slider:SetMinMaxValues(low, high)
+            if self.slider.SetValueStep then
+                self.slider:SetValueStep(self.step)
+            end
+            self.setting = nil
+        end,
+
+        ["SetValue"] = function(self, value)
+            value = round(self, tonumber(value) or self.min)
+            self.setting = true
+            self.slider:SetValue(value)
+            self.setting = nil
+            self.value = value
+            UpdateText(self)
+        end,
+
+        ["GetValue"] = function(self)
+            return self.value
+        end,
+
+        ["SetFormatter"] = function(self, formatter)
+            self.formatter = formatter
+            if self.value then
+                UpdateText(self)
+            end
+        end,
+
+        ["SetDisabled"] = function(self, disabled)
+            self.disabled = disabled and true or false
+            if self.disabled then
+                self.slider:EnableMouse(false)
+                self.thumb:SetDesaturated(true)
+                self.valueText:SetTextColor(unpack(Theme.colors.disabled))
+            else
+                self.slider:EnableMouse(true)
+                self.thumb:SetDesaturated(false)
+                self.valueText:SetTextColor(unpack(Theme.colors.text))
+            end
+        end,
+    }
+
+    local function Constructor()
+        local frame = CreateFrame("Frame", nil, UIParent)
+        frame:Hide()
+
+        local slider = CreateFrame("Slider", nil, frame)
+        slider:SetOrientation("HORIZONTAL")
+        slider:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+        slider:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -(VALUE_W + GAP), 0)
+        slider:EnableMouse(true)
+        slider:EnableMouseWheel(true)
+        slider:SetScript("OnValueChanged", Slider_OnValueChanged)
+        slider:SetScript("OnMouseWheel", Slider_OnMouseWheel)
+        slider:SetScript("OnEnter", Slider_OnEnter)
+        slider:SetScript("OnLeave", Slider_OnLeave)
+
+        local _, trackHeight = Theme.PieceSize("slider-track")
+        -- Beside the slider, not in it: a frame inside it would cover its thumb.
+        local track = CreateFrame("Frame", nil, frame)
+        slider:SetFrameLevel(track:GetFrameLevel() + 1)
+        track:SetPoint("LEFT", slider, "LEFT", 0, 0)
+        track:SetPoint("RIGHT", slider, "RIGHT", 0, 0)
+        track:SetHeight(trackHeight)
+        local trackArt = Theme.CreateSlice(track, "BACKGROUND")
+        trackArt:SetPiece("slider-track")
+
+        local thumb = Theme.SetThumbPiece(slider, "slider-thumb")
+        local fill = track:CreateTexture(nil, "ARTWORK")
+        fill:SetTexture(1, 1, 1, 1)
+        fill:SetVertexColor(unpack(Theme.colors.accent))
+        fill:SetHeight(FILL_HEIGHT)
+        fill:SetPoint("LEFT", track, "LEFT", FILL_INSET, 0)
+        fill:SetPoint("RIGHT", thumb, "CENTER", 0, 0)
+
+        local valueText = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
+        valueText:SetPoint("LEFT", slider, "RIGHT", GAP, 0)
+        valueText:SetWidth(VALUE_W)
+        valueText:SetJustifyH("LEFT")
+
+        local widget = {
+            frame = frame,
+            slider = slider,
+            track = track,
+            trackArt = trackArt,
+            fill = fill,
+            thumb = thumb,
+            valueText = valueText,
+            type = Type,
+        }
+        for method, func in pairs(methods) do
+            widget[method] = func
+        end
+        frame.obj = widget
+        slider.obj = widget
+        return AceGUI:RegisterAsWidget(widget)
+    end
+
+    AceGUI:RegisterWidgetType(Type, Constructor, Version)
+end
+
+--[[-----------------------------------------------------------------------------
 WMC-Icon: the editor's clickable template icon in a brass slot frame.
 Methods: SetImage(path [, left, right, top, bottom]), SetImageSize(w, h),
 SetLabel (no-op). Field: image. Callback: OnClick.
 -------------------------------------------------------------------------------]]
 do
     local Type, Version = "WMC-Icon", 1
-    local SLOT_RATIO = 34 / 24 -- slot art size per icon size (its opening)
+    local RIM = 2 -- the rim reaches this far past the icon on every side
 
     local function OnClick(frame)
         AceGUI:ClearFocus()
@@ -632,8 +859,8 @@ do
         ["SetImageSize"] = function(self, width, height)
             self.image:SetWidth(width)
             self.image:SetHeight(height)
-            self.slot:SetWidth(math.floor(width * SLOT_RATIO + 0.5))
-            self.slot:SetHeight(math.floor(height * SLOT_RATIO + 0.5))
+            self.slot:SetWidth(width + 2 * RIM)
+            self.slot:SetHeight(height + 2 * RIM)
         end,
 
         ["SetLabel"] = function()
@@ -649,9 +876,12 @@ do
         local image = frame:CreateTexture(nil, "ARTWORK")
         image:SetPoint("CENTER", frame, "CENTER", 0, 0)
 
-        local slot = frame:CreateTexture(nil, "OVERLAY")
+        -- In slices: its lines keep their width at any size.
+        local slot = CreateFrame("Frame", nil, frame)
         slot:SetPoint("CENTER", frame, "CENTER", 0, 0)
-        Theme.SetPiece(slot, "icon-slot")
+        slot.slice = Theme.CreateSlice(slot, "OVERLAY")
+        slot.slice:SetHollow(true)
+        slot.slice:SetPiece("icon-slot")
 
         local highlight = frame:CreateTexture(nil, "HIGHLIGHT")
         highlight:SetAllPoints(image)
@@ -675,14 +905,19 @@ table, same scroll arithmetic -- adapted from AceGUI-3.0, BSD licence) with
 the themed scrollbar. SetFramed(true) draws a panel around it and insets the
 scroll area inside the panel (the template list).
 
+SetBarSpace(units) is the column taken from the content while the bar
+shows, the bar at its right edge.
+SetLeftReach(units) lets the scroll area reach that far left of the frame,
+its content staying where it is: room for the shadows of what stands at the
+content's left edge, which the area would cut.
 SetBarBottomInset(units) ends the scrollbar (its down arrow included) that
 far above the frame's bottom, clear of window art that reaches into the
-corner (the main window's gear housing); the scroll area keeps its height.
+corner (the crate under the main window's still); the scroll area keeps its height.
 -------------------------------------------------------------------------------]]
 do
     local Type, Version = "WMC-ScrollFrame", 2
     local min, max, floor = math.min, math.max, math.floor
-    local BAR_SPACE = 20 -- scrollbar column taken from the content when shown
+    local BAR_SPACE = 22 -- scrollbar column taken from the content when shown (SetBarSpace)
     local FRAMED_PAD = 6
 
     local function FixScrollOnUpdate(frame)
@@ -708,26 +943,58 @@ do
         local pad = self.framed and FRAMED_PAD or 0
         local scrollframe = self.scrollframe
         scrollframe:ClearAllPoints()
-        scrollframe:SetPoint("TOPLEFT", self.frame, "TOPLEFT", pad, -pad)
+        scrollframe:SetPoint("TOPLEFT", self.frame, "TOPLEFT", pad - self.leftReach, -pad)
         scrollframe:SetPoint("BOTTOMRIGHT", self.frame, "BOTTOMRIGHT",
-            -pad - (self.scrollBarShown and BAR_SPACE or 0), pad)
+            -pad - (self.scrollBarShown and self.barSpace or 0), pad)
     end
 
-    -- The bar's track runs between the arrows (each a bar width tall),
+    local function PlaceContent(self, offset)
+        self.content:ClearAllPoints()
+        self.content:SetPoint("TOPLEFT", self.leftReach, offset)
+        self.content:SetPoint("TOPRIGHT", 0, offset)
+    end
+
+    -- The bar's track runs between the arrows,
     -- the down arrow ending `barBottomInset` above the scroll area's bottom.
     local function AnchorScrollBar(self)
         local bar = self.scrollbar
-        local size = Theme.SCROLLBAR_WIDTH
+        local size = Theme.SCROLL_ARROW_HEIGHT
+        local x = self.barSpace - Theme.SCROLLBAR_WIDTH
         bar:ClearAllPoints()
-        bar:SetPoint("TOPLEFT", self.scrollframe, "TOPRIGHT", 4, -size)
-        bar:SetPoint("BOTTOMLEFT", self.scrollframe, "BOTTOMRIGHT", 4, size + (self.barBottomInset or 0))
+        bar:SetPoint("TOPLEFT", self.scrollframe, "TOPRIGHT", x, -size)
+        bar:SetPoint("BOTTOMLEFT", self.scrollframe, "BOTTOMRIGHT", x, size + (self.barBottomInset or 0))
     end
 
     local methods = {
         ["OnAcquire"] = function(self)
+            self:SetBarSpace(BAR_SPACE)
+            self:SetLeftReach(0)
             self:SetFramed(false)
             self:SetBarBottomInset(0)
+            self:SetEmptyText(nil)
             self:SetScroll(0)
+        end,
+
+        ["SetBarSpace"] = function(self, units)
+            self.barSpace = units
+            AnchorScrollArea(self)
+            AnchorScrollBar(self)
+        end,
+
+        ["SetLeftReach"] = function(self, units)
+            self.leftReach = units
+            AnchorScrollArea(self)
+            PlaceContent(self, (self.status or self.localstatus).offset or 0)
+        end,
+
+        -- The line an empty list shows in place of its rows; nil for none.
+        ["SetEmptyText"] = function(self, text)
+            self.emptyText:SetText(text or "")
+            if text then
+                self.emptyText:Show()
+            else
+                self.emptyText:Hide()
+            end
         end,
 
         ["SetBarBottomInset"] = function(self, units)
@@ -766,9 +1033,7 @@ do
             else
                 offset = floor((height - viewheight) / 1000.0 * value)
             end
-            self.content:ClearAllPoints()
-            self.content:SetPoint("TOPLEFT", 0, offset)
-            self.content:SetPoint("TOPRIGHT", 0, offset)
+            PlaceContent(self, offset)
             status.offset = offset
             status.scrollvalue = value
             -- Arrows grey out at the ends, as on the text areas' bars.
@@ -816,6 +1081,7 @@ do
                     AnchorScrollArea(self)
                     self:DoLayout()
                 end
+                Theme.SetThumbShare(self.scrollbar, height / viewheight)
                 local value = (offset / (viewheight - height) * 1000)
                 if value > 1000 then
                     value = 1000
@@ -823,9 +1089,7 @@ do
                 self.scrollbar:SetValue(value)
                 self:SetScroll(value)
                 if value < 1000 then
-                    self.content:ClearAllPoints()
-                    self.content:SetPoint("TOPLEFT", 0, offset)
-                    self.content:SetPoint("TOPRIGHT", 0, offset)
+                    PlaceContent(self, offset)
                     status.offset = offset
                 end
             end
@@ -848,7 +1112,7 @@ do
         ["OnWidthSet"] = function(self, width)
             local content = self.content
             local pad = self.framed and 2 * FRAMED_PAD or 0
-            content.width = width - pad - (self.scrollBarShown and BAR_SPACE or 0)
+            content.width = width - pad - (self.scrollBarShown and self.barSpace or 0)
         end,
 
         ["OnHeightSet"] = function(self, height)
@@ -887,8 +1151,18 @@ do
         content:SetHeight(400)
         scrollframe:SetScrollChild(content)
 
+        local emptyText = scrollframe:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
+        emptyText:SetPoint("TOPLEFT", scrollframe, "TOPLEFT", 7, -10)
+        emptyText:SetPoint("RIGHT", scrollframe, "RIGHT", -7, 0)
+        emptyText:SetJustifyH("LEFT")
+        emptyText:SetTextColor(unpack(Theme.colors.dim))
+        emptyText:Hide()
+
         local widget = {
             localstatus = { scrollvalue = 0 },
+            emptyText = emptyText,
+            barSpace = BAR_SPACE,
+            leftReach = 0,
             scrollframe = scrollframe,
             scrollbar = scrollbar,
             upButton = upButton,

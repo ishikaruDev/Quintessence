@@ -459,12 +459,10 @@ end
 --[[ The receive prompt ]]
 
 local WIDTH = 340
-local PAD = 18
-local RIM = 5
-local TAB_HALF = math.floor(Theme.SECTION_TAB_HEIGHT / 2)
-local TEXT_TOP = Theme.SECTION_TAB_HEIGHT + 12
+local PAD = Theme.POPUP_PAD
+local TEXT_TOP = Theme.POPUP_CONTENT_TOP + 4 -- as the dialogs' questions
 local BUTTON_WIDTH = 96
-local BUTTON_HEIGHT = 24
+local BUTTON_HEIGHT = 26
 local BUTTON_GAP = 10
 
 local function promptButton(self, frame, text, style, onClick)
@@ -489,25 +487,18 @@ function Send:BuildPrompt()
     frame:EnableMouse(true)
     frame:SetWidth(WIDTH)
 
-    local body = CreateFrame("Frame", nil, frame)
-    body:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -TAB_HALF)
-    body:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
-    frame.body = body
-    Theme.CreateShadow(body)
-    Theme.CreatePanel(body, "BACKGROUND")
-    frame.background = Theme.CreateBackground(body, "BORDER", 0)
-
-    local tab = Theme.CreateSectionTab(frame)
-    tab:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-    tab:SetText("Template offered")
-    frame.tab = tab
+    Theme.CreatePopupLook(frame, frame, "Template offer")
+    local body = frame.body
 
     -- On the body (a child frame, drawn over the prompt frame itself).
     local text = body:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     text:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -TEXT_TOP)
     text:SetWidth(WIDTH - 2 * PAD)
-    text:SetJustifyH("LEFT")
+    text:SetJustifyH("CENTER")
     text:SetJustifyV("TOP")
+    if text.SetSpacing then
+        text:SetSpacing(4)
+    end
     frame.text = text
 
     frame.accept = promptButton(self, frame, ACCEPT or "Accept", "normal", function()
@@ -516,7 +507,7 @@ function Send:BuildPrompt()
         end
         Send:Accept()
     end)
-    frame.decline = promptButton(self, frame, DECLINE or "Decline", "red", function()
+    frame.decline = promptButton(self, frame, DECLINE or "Decline", "normal", function()
         if PlaySound then
             PlaySound("igMainMenuClose")
         end
@@ -533,11 +524,11 @@ function Send:ShowPrompt()
     end
     local frame = self:BuildPrompt()
     local kind = KIND_NAMES[incoming.kind] or "template"
-    frame.tab:SetText(kind == "macro" and "Macro offered" or "Template offered")
+    frame.title:SetText(kind == "macro" and "Macro offer" or "Template offer")
     frame.text:SetText(NAME_COLOR .. incoming.sender .. "|r wants to send you the " .. className(incoming.scope)
         .. " " .. kind .. " " .. TEMPLATE_COLOR .. incoming.name .. "|r.")
     local measured = frame.text.GetStringHeight and frame.text:GetStringHeight()
-    local height = TEXT_TOP + ((type(measured) == "number" and measured > 0) and math.ceil(measured) or 28) + 16
+    local height = TEXT_TOP + ((type(measured) == "number" and measured > 0) and math.ceil(measured) or 28) + Theme.POPUP_BUTTON_GAP
     local x = math.floor((WIDTH - 2 * BUTTON_WIDTH - BUTTON_GAP) / 2)
     for _, button in ipairs({ frame.accept, frame.decline }) do
         button.frame:ClearAllPoints()
@@ -548,10 +539,8 @@ function Send:ShowPrompt()
         button.frame:Show()
         x = x + BUTTON_WIDTH + BUTTON_GAP
     end
-    height = height + BUTTON_HEIGHT + 16
+    height = height + BUTTON_HEIGHT + Theme.POPUP_BOTTOM
     frame:SetHeight(height)
-    frame.background:Layout(RIM, RIM, WIDTH - 2 * RIM, height - TAB_HALF - 2 * RIM)
-    frame.tab:SetFrameLevel(frame:GetFrameLevel() + 3)
     Theme.ScalePopup(frame) -- the windows' scale (Theme.lua)
     frame:ClearAllPoints()
     frame:SetPoint("TOP", UIParent, "TOP", 0, -140)

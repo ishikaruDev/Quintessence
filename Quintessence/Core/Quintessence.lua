@@ -178,11 +178,30 @@ function addon:DefaultDatabase()
     self.Theme.ApplyUIFonts()
 end
 
+-- The templates of one kind, by scope: macro templates (kind nil).
+-- Notification templates (kind "notify", §5.20) are stored apart.
+function addon:TemplateStore(kind)
+    if kind == "notify" then
+        return self.Notify:Store()
+    end
+    return self.db.templates
+end
+
+-- The categories of one kind's templates, by scope: each kind has its own.
+function addon:CategoryStore(kind)
+    if kind == "notify" then
+        self.db.notifyCategories = self.db.notifyCategories or {}
+        return self.db.notifyCategories
+    end
+    return self.db.categories
+end
+
 -- Categories are per-scope, purely organizational UI groups; they never
--- affect naming rules, compilation, or the secure runtime.
+-- affect naming rules, compilation, or the secure runtime. `kind` (the
+-- functions' last argument) picks the templates' kind, as TemplateStore.
 local UNCATEGORIZED = "Uncategorized"
 
-function addon:ValidateCategoryName(scope, name)
+function addon:ValidateCategoryName(scope, name, kind)
     if type(name) ~= "string" then
         return nil, "Category name is required."
     end
@@ -196,7 +215,7 @@ function addon:ValidateCategoryName(scope, name)
     if string.upper(name) == string.upper(UNCATEGORIZED) then
         return nil, "That category name is reserved."
     end
-    local categories = self.db and self.db.categories[scope]
+    local categories = self.db and self:CategoryStore(kind)[scope]
     if categories then
         local wanted = string.upper(name)
         for existing in pairs(categories) do
@@ -208,14 +227,15 @@ function addon:ValidateCategoryName(scope, name)
     return name
 end
 
-function addon:CreateCategory(scope, name)
+function addon:CreateCategory(scope, name, kind)
     scope = self:NormalizeScope(scope)
-    local validName, nameError = self:ValidateCategoryName(scope, name)
+    local validName, nameError = self:ValidateCategoryName(scope, name, kind)
     if not validName then
         return nil, nameError
     end
-    local categories = self.db.categories[scope] or {}
-    self.db.categories[scope] = categories
+    local store = self:CategoryStore(kind)
+    local categories = store[scope] or {}
+    store[scope] = categories
     categories[validName] = { collapsed = false }
     if self.UI then
         self.UI:RefreshList()
@@ -223,22 +243,22 @@ function addon:CreateCategory(scope, name)
     return true
 end
 
-function addon:RenameCategory(scope, oldName, newName)
+function addon:RenameCategory(scope, oldName, newName, kind)
     scope = self:NormalizeScope(scope)
-    local categories = self.db.categories[scope]
+    local categories = self:CategoryStore(kind)[scope]
     if not categories or not categories[oldName] then
         return nil, "Category not found."
     end
     if oldName == newName then
         return true, oldName
     end
-    local validName, nameError = self:ValidateCategoryName(scope, newName)
+    local validName, nameError = self:ValidateCategoryName(scope, newName, kind)
     if not validName then
         return nil, nameError
     end
     categories[validName] = categories[oldName]
     categories[oldName] = nil
-    local templates = self.db.templates[scope]
+    local templates = self:TemplateStore(kind)[scope]
     if templates then
         for _, record in pairs(templates) do
             if record.category == oldName then
@@ -253,14 +273,14 @@ function addon:RenameCategory(scope, oldName, newName)
 end
 
 -- Deleting a category never deletes templates: members become uncategorized.
-function addon:DeleteCategory(scope, name)
+function addon:DeleteCategory(scope, name, kind)
     scope = self:NormalizeScope(scope)
-    local categories = self.db.categories[scope]
+    local categories = self:CategoryStore(kind)[scope]
     if not categories or not categories[name] then
         return nil, "Category not found."
     end
     categories[name] = nil
-    local templates = self.db.templates[scope]
+    local templates = self:TemplateStore(kind)[scope]
     if templates then
         for _, record in pairs(templates) do
             if record.category == name then
@@ -274,9 +294,9 @@ function addon:DeleteCategory(scope, name)
     return true
 end
 
-function addon:SetCategoryCollapsed(scope, name, collapsed)
+function addon:SetCategoryCollapsed(scope, name, collapsed, kind)
     scope = self:NormalizeScope(scope)
-    local categories = self.db.categories[scope]
+    local categories = self:CategoryStore(kind)[scope]
     if not categories or not categories[name] then
         return nil, "Category not found."
     end
@@ -287,9 +307,10 @@ function addon:SetCategoryCollapsed(scope, name, collapsed)
     return true
 end
 
-function addon:SetTemplateIcon(scope, name, icon)
+function addon:SetTemplateIcon(scope, name, icon, kind)
     scope = self:NormalizeScope(scope)
-    local record = self.db.templates[scope] and self.db.templates[scope][name]
+    local templates = self:TemplateStore(kind)
+    local record = templates[scope] and templates[scope][name]
     if not record then
         return nil, "Template not found."
     end
@@ -300,14 +321,15 @@ function addon:SetTemplateIcon(scope, name, icon)
     return true
 end
 
-function addon:SetTemplateCategory(scope, name, category)
+function addon:SetTemplateCategory(scope, name, category, kind)
     scope = self:NormalizeScope(scope)
-    local record = self.db.templates[scope] and self.db.templates[scope][name]
+    local templates = self:TemplateStore(kind)
+    local record = templates[scope] and templates[scope][name]
     if not record then
         return nil, "Template not found."
     end
     if category ~= nil then
-        local categories = self.db.categories[scope]
+        local categories = self:CategoryStore(kind)[scope]
         if not categories or not categories[category] then
             return nil, "Category not found."
         end
@@ -437,8 +459,8 @@ end
 function addon:RebuildConditionRegistries()
     local cooldowns = {}
     local groupAuras = false
-    local timed
-    local timedTemplates = {}
+    local timed, castTimed
+    local timedTemplates, castTimedTemplates = {}, {}
     local function scanGroups(groups)
         for _, group in ipairs(groups) do
             for _, condition in ipairs(group) do
@@ -447,7 +469,11 @@ function addon:RebuildConditionRegistries()
                     groupAuras = true
                 end
                 if condition.measure == "TIME" then
-                    timed = true
+                    if condition.cast then
+                        castTimed = true
+                    else
+                        timed = true
+                    end
                 end
                 if field == "PLAYER_CD" then
                     for _, spell in ipairs(condition.values) do
@@ -462,12 +488,26 @@ function addon:RebuildConditionRegistries()
             end
         end
     end
-    for _, template in ipairs(self.runtime.active) do
+    local templates = self.runtime.active
+    -- Notification templates (§5.20) read the same state.
+    if self.Notify and #self.Notify.active > 0 then
+        templates = {}
+        for _, template in ipairs(self.runtime.active) do
+            table.insert(templates, template)
+        end
+        for _, template in ipairs(self.Notify.active) do
+            table.insert(templates, template)
+        end
+    end
+    for _, template in ipairs(templates) do
         local parsed = template.parsed
         if parsed then
-            timed = false
+            timed, castTimed = false, false
             for _, form in ipairs(parsed.forms) do
                 scanGroups(form.groups)
+            end
+            for spell in pairs(self.Compiler.ListCooldowns(parsed)) do
+                cooldowns[spell] = cooldowns[spell] or "list"
             end
             if parsed.declares then
                 for _, declared in pairs(parsed.declares) do
@@ -480,6 +520,10 @@ function addon:RebuildConditionRegistries()
                 template.timeSignature = self.Compiler.TimeSignature(parsed, self:CompileValuesFor(parsed))
                 table.insert(timedTemplates, template)
             end
+            if castTimed then
+                template.castTimeSignature = self.Compiler.TimeSignature(parsed, self:CompileValuesFor(parsed), true)
+                table.insert(castTimedTemplates, template)
+            end
         end
     end
     if self.State then
@@ -488,6 +532,14 @@ function addon:RebuildConditionRegistries()
         self.State:SetGroupAuraWatch(groupAuras or self.editorGroupAuras)
     end
     self.runtime.timedTemplates = timedTemplates
+    self.runtime.castTimedTemplates = castTimedTemplates
+    if self.castTimeTimer then
+        if #castTimedTemplates > 0 then
+            self.castTimeTimer:Show()
+        else
+            self.castTimeTimer:Hide()
+        end
+    end
     if self.auraTimeTimer then
         if #timedTemplates > 0 then
             self.auraTimeTimer:Show()
@@ -728,6 +780,9 @@ function addon:HandleStateChange(categories)
             listChanged = true
         end
     end
+    if self.Notify then
+        self.Notify:Check(categories)
+    end
     if self.UI then
         -- Coalesced: high-frequency events (auras, combat log) redraw the
         -- editor at most a few times per second, and the template list only
@@ -893,8 +948,12 @@ end
 
 -- Enables/disables a saved template immediately (the editor's "Enabled"
 -- checkbox), without touching its source or redrawing the editor, so
--- unsaved edits in the source box survive the toggle.
-function addon:SetTemplateEnabled(scope, name, enabled)
+-- unsaved edits in the source box survive the toggle. `kind` as
+-- TemplateStore's, here and in Duplicate-, Move- and DeleteTemplate.
+function addon:SetTemplateEnabled(scope, name, enabled, kind)
+    if kind == "notify" then
+        return self.Notify:SetEnabled(scope, name, enabled)
+    end
     scope = self:NormalizeScope(scope)
     local record = self.db.templates[scope] and self.db.templates[scope][name]
     if not record then
@@ -961,7 +1020,10 @@ local function copyMetadata(self, fromRecord, scope, name)
     end
 end
 
-function addon:DuplicateTemplate(scope, name)
+function addon:DuplicateTemplate(scope, name, kind)
+    if kind == "notify" then
+        return self.Notify:Duplicate(scope, name)
+    end
     scope = self:NormalizeScope(scope)
     local record = self.db.templates[scope] and self.db.templates[scope][name]
     if not record then
@@ -982,7 +1044,10 @@ end
 -- Moves a saved template to another scope (a class or GENERAL), keeping its
 -- name, saved source, enabled state and icon; its category follows only if
 -- the target scope has a category with that name (§4).
-function addon:MoveTemplate(scope, name, newScope)
+function addon:MoveTemplate(scope, name, newScope, kind)
+    if kind == "notify" then
+        return self.Notify:Move(scope, name, newScope)
+    end
     scope = self:NormalizeScope(scope)
     newScope = self:NormalizeScope(newScope)
     local record = self.db.templates[scope] and self.db.templates[scope][name]
@@ -1011,9 +1076,14 @@ end
 -- Version 3 = a template that uses #PRE, #POST, #STEP or #SEQUENCE
 -- (§5.17), for the same reason: an older WMC would run every step at once.
 -- Everything else stays !WMC:1 and keeps importing everywhere.
-local EXPORT_VERSION = 3
+-- Version 4 = a notification template (§5.20), its header carrying
+-- kind=notify: an older WMC would import it as a macro template.
+local EXPORT_VERSION = 4
 
-local function exportVersion(source)
+local function exportVersion(source, kind)
+    if kind == "notify" then
+        return 4
+    end
     local version = 1
     for line in ((source or "") .. "\n"):gmatch("(.-)\n") do
         local directive = trim(line)
@@ -1028,13 +1098,18 @@ local function exportVersion(source)
     return version
 end
 
+-- entries: { scope, name, kind } (kind as TemplateStore's).
 function addon:ExportTemplates(entries)
     local blocks = {}
     for _, entry in ipairs(entries) do
         local scope = self:NormalizeScope(entry.scope)
-        local record = self.db.templates[scope] and self.db.templates[scope][entry.name]
+        local templates = self:TemplateStore(entry.kind)
+        local record = templates[scope] and templates[scope][entry.name]
         if record then
-            local header = "!WMC:" .. exportVersion(record.source) .. " " .. scope .. " " .. entry.name
+            local header = "!WMC:" .. exportVersion(record.source, entry.kind) .. " " .. scope .. " " .. entry.name
+            if entry.kind == "notify" then
+                header = header .. " kind=notify"
+            end
             if record.icon then
                 header = header .. " icon=" .. record.icon
             end
@@ -1045,7 +1120,7 @@ function addon:ExportTemplates(entries)
     return table.concat(blocks, "\n\n")
 end
 
--- Parses export text into { scope, name, icon, source } entries.
+-- Parses export text into { scope, name, icon, kind, source } entries.
 function addon:ParseExport(text)
     text = (text or ""):gsub("\r\n", "\n"):gsub("\r", "\n")
     local entries = {}
@@ -1059,6 +1134,7 @@ function addon:ParseExport(text)
                 return nil, "Line " .. lineNumber .. ": exported by a newer version of WMC."
             end
             current = { scope = string.upper(scope), name = name, icon = rest:match("icon=(%S+)"), lines = {} }
+            current.kind = rest:match("kind=(%S+)")
             table.insert(entries, current)
         elseif current then
             table.insert(current.lines, line)
@@ -1078,7 +1154,7 @@ end
 
 -- Imports export text. A name that is already taken is never overwritten:
 -- the import gets the next free name instead (reported as renamed).
--- Returns a list of { scope, name, originalName, error } results.
+-- Returns a list of { scope, name, originalName, kind, error } results.
 function addon:ImportTemplates(text)
     local entries, parseError = self:ParseExport(text)
     if not entries then
@@ -1086,10 +1162,22 @@ function addon:ImportTemplates(text)
     end
     local results = {}
     for _, entry in ipairs(entries) do
-        local result = { scope = entry.scope, originalName = entry.name }
+        local result = { scope = entry.scope, originalName = entry.name, kind = entry.kind }
         local scope = entry.scope
         if scope ~= "GENERAL" and not classScopes[scope] then
             result.error = "unknown class " .. scope
+        elseif entry.kind == "notify" then
+            -- Notification templates (§5.20): unique among their own kind.
+            local name = self.Notify:UniqueName(scope, entry.name)
+            local record, saveError = name and self.Notify:Save(scope, name, entry.source, nil, true, true)
+            if record then
+                result.name = name
+                record.icon = entry.icon
+            else
+                result.error = saveError or "no free name"
+            end
+        elseif entry.kind then
+            result.error = "unknown kind " .. entry.kind
         else
             local name = self:UniqueName(scope, entry.name)
             if not name then
@@ -1176,7 +1264,10 @@ function addon:MakeMacro(scope, name, perCharacter)
     return index, "created"
 end
 
-function addon:DeleteTemplate(scope, name)
+function addon:DeleteTemplate(scope, name, kind)
+    if kind == "notify" then
+        return self.Notify:Delete(scope, name)
+    end
     scope = self:NormalizeScope(scope)
     local values = self.db.templates[scope]
     if not values or not values[name] then
@@ -1200,12 +1291,20 @@ function addon:DeleteTemplate(scope, name)
 end
 
 local duelTimer
+local succubusCastTimer
 local playerSpecRetryTimer
 local eventFrame = CreateFrame("Frame", "WMC_EventFrame")
 addon.eventFrame = eventFrame
 eventFrame:RegisterEvent("PLAYER_LOGIN")
 eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 eventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
+eventFrame:RegisterEvent("UNIT_SPELLCAST_START")
+eventFrame:RegisterEvent("UNIT_SPELLCAST_CHANNEL_START")
+eventFrame:RegisterEvent("UNIT_SPELLCAST_DELAYED")
+eventFrame:RegisterEvent("UNIT_SPELLCAST_STOP")
+eventFrame:RegisterEvent("UNIT_SPELLCAST_CHANNEL_STOP")
+eventFrame:RegisterEvent("UNIT_SPELLCAST_FAILED")
+eventFrame:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED")
 eventFrame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
 eventFrame:RegisterEvent("UNIT_AURA")
 eventFrame:RegisterEvent("UNIT_FLAGS")
@@ -1248,6 +1347,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
         addon.runtime.inCombat = isInCombat()
         addon.State:Initialize()
         addon:RebuildActiveTemplates()
+        addon.Notify:Rebuild()
         addon:CompileAllDefaults()
         addon.UI:Initialize()
         addon.MinimapButton:Initialize()
@@ -1288,6 +1388,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
     end
     if event == "PLAYER_REGEN_DISABLED" then
         addon.runtime.inCombat = true
+        addon.BindMode:Stop()
         return
     end
     if event == "PLAYER_REGEN_ENABLED" then
@@ -1297,6 +1398,7 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
         addon.Macros:CombatEnded()
         addon.Loadouts:CombatEnded()
         addon.Keys:CombatEnded()
+        addon.KeyProfiles:CombatEnded()
         return
     end
     if (event == "SPELLS_CHANGED" or event == "BAG_UPDATE") and addon.Macros.db then
@@ -1316,6 +1418,9 @@ eventFrame:SetScript("OnEvent", function(_, event, ...)
     end
     if addon.State.duelPendingUntil then
         duelTimer:Show()
+    end
+    if addon.State.succubusLogCast then
+        succubusCastTimer:Show()
     end
 end)
 
@@ -1340,11 +1445,41 @@ do
             return
         end
         if state:TickDuel() then
-            local categories = { "DUEL", "REACTION", "COMBAT", "AURA" }
+            local categories = { "DUEL", "REACTION", "COMBAT", "AURA", "CAST" }
             addon:HandleStateChange(categories)
         end
         if not state.duelPendingUntil then
             duelTimer:Hide()
+        end
+    end)
+end
+
+-- Succubus cast deadline (§5.11): a Seduction seen only in the combat log
+-- has no event for a cancelled cast, so it ends at its cast time. Runs only
+-- while such a cast is open (State.succubusLogCast); the close is a CAST
+-- change.
+local SUCCUBUS_CAST_TICK_SECONDS = 0.05
+succubusCastTimer = CreateFrame("Frame")
+succubusCastTimer:Hide()
+addon.succubusCastTimer = succubusCastTimer
+do
+    local elapsed = 0
+    succubusCastTimer:SetScript("OnUpdate", function(_, delta)
+        elapsed = elapsed + delta
+        if elapsed < SUCCUBUS_CAST_TICK_SECONDS then
+            return
+        end
+        elapsed = 0
+        local state = addon.State
+        if not state or not state.succubusLogCast then
+            succubusCastTimer:Hide()
+            return
+        end
+        if state:TickSuccubusCast() then
+            addon:HandleStateChange({ "CAST" })
+        end
+        if not state.succubusLogCast then
+            succubusCastTimer:Hide()
         end
     end)
 end
@@ -1418,6 +1553,52 @@ do
     end)
 end
 
+-- Cast .TIME watchdog (§5.11.1): the same idea for cast time left, which
+-- matters to the tenth of a second, so it checks every CAST_TIME_TICK_SECONDS
+-- while any active template has a cast .TIME comparison and any addressed
+-- unit is casting. A crossing is a CAST change.
+local CAST_TIME_TICK_SECONDS = 0.05
+local castTimeTimer = CreateFrame("Frame")
+castTimeTimer:Hide()
+addon.castTimeTimer = castTimeTimer
+do
+    local elapsed = 0
+    castTimeTimer:SetScript("OnUpdate", function(_, delta)
+        elapsed = elapsed + delta
+        if elapsed < CAST_TIME_TICK_SECONDS then
+            return
+        end
+        elapsed = 0
+        local state = addon.State
+        local castTimedTemplates = addon.runtime.castTimedTemplates
+        if not state or not state.initialized or not castTimedTemplates or #castTimedTemplates == 0 then
+            castTimeTimer:Hide()
+            return
+        end
+        local casting = false
+        for key in pairs(state.values) do
+            if key:sub(1, 8) == "CASTEND:" then
+                casting = true
+                break
+            end
+        end
+        if not casting then
+            return
+        end
+        state:RefreshNow()
+        local crossed = false
+        for _, template in ipairs(castTimedTemplates) do
+            local signature = addon.Compiler.TimeSignature(template.parsed, addon:CompileValuesFor(template.parsed), true)
+            if signature ~= template.castTimeSignature then
+                crossed = true
+            end
+            template.castTimeSignature = signature
+        end
+        if crossed then
+            addon:HandleStateChange({ "CAST" })
+        end
+    end)
+end
 
 -- One-shot bounded retry for a PLAYER_SPEC read that lost the race with
 -- the client's own talent-data load right after PLAYER_ENTERING_WORLD
@@ -1464,7 +1645,7 @@ if hooksecurefunc and StartDuel then
         local activated = addon.State and addon.State.initialized
             and addon.State:HandleStartDuel(unit)
         if activated then
-            local categories = { "DUEL", "REACTION", "COMBAT", "AURA" }
+            local categories = { "DUEL", "REACTION", "COMBAT", "AURA", "CAST" }
             addon:HandleStateChange(categories)
             if addon.State.duelPendingUntil then
                 duelTimer:Show()
@@ -1525,6 +1706,122 @@ function addon:FlagCommand(rest)
     end
     local state, changed = State:SetFlag(name, on)
     report(changed, "Flag " .. name .. " " .. (state and "on" or "off") .. ".")
+end
+
+local function recompileRival()
+    local categories = {}
+    addon.State.AddRivalCategories(categories)
+    addon:HandleStateChange(categories)
+end
+
+-- The rival by itself in arenas, on or off, for every character.
+function addon:SetArenaRival(on)
+    self.db.settings.arenaRival = on and true or nil
+    if self.State:ApplyRival() then
+        recompileRival()
+    end
+end
+
+-- /qmc rival: the rival, the player the duel fields follow.
+--   /qmc rival          mark the target (a hostile player); with a rival
+--                       marked and no other one targeted, unmark it. In an
+--                       arena nobody is marked: it sets the last opponent
+--                       aside for the match, or brings it back.
+--   /qmc rival off      unmark the rival, or set the arena's aside
+-- A change recompiles DUEL-watching templates like any watched state: in
+-- combat they are queued until it ends. Refused in a real duel, whose
+-- opponent the fields already follow.
+function addon:RivalCommand(rest)
+    local State = self.State
+    local values = State.values
+    local word = string.lower((rest or ""):match("^%s*(.-)%s*$"))
+    local marked = State:WorldRival()
+    local suffix = self:IsInCombat() and " Templates follow when combat ends." or ""
+    if word ~= "" and word ~= "off" then
+        self:Print("Usage: /qmc rival (marks your target, or unmarks the rival), /qmc rival off.")
+        return
+    end
+    if State.duelActive then
+        self:Print("Rival: not during a duel (the duel opponent is " .. tostring(values.DUEL_NAME) .. ").")
+        return
+    end
+    if values.RIVAL == "ARENA" then
+        local name = values.DUEL_NAME
+        State:SetArenaRivalAside(true)
+        recompileRival()
+        self:Print("Rival " .. name .. " set aside for this match; /qmc rival brings it back." .. suffix)
+        return
+    end
+    if word == "" and State.arenaRivalAside and State:ArenaRivalIndex() then
+        State:SetArenaRivalAside(false)
+        recompileRival()
+        self:Print("Rival: " .. values.DUEL_NAME .. " (arena) again." .. suffix)
+        return
+    end
+    if values.INSTANCE == "ARENA" then
+        self:Print(State:ArenaRivalOn() and "Rival: in an arena it comes by itself, once one opponent is left alive."
+            or "Rival: off in arenas; switch it on in Settings, under Rival.")
+        return
+    end
+    local name, class
+    if word == "" and UnitExists("target") and UnitIsPlayer("target")
+        and UnitCanAttack and UnitCanAttack("player", "target") then
+        name = UnitName("target")
+        class = select(2, UnitClass("target"))
+    end
+    if name and not (marked and string.upper(marked.name) == string.upper(name)) then
+        State:SetWorldRival(name, class)
+        recompileRival()
+        self:Print("Rival: " .. name .. (class and (" (" .. self.Bank.SectionName(class) .. ")") or "") .. "." .. suffix)
+    elseif marked then
+        State:SetWorldRival(nil)
+        recompileRival()
+        self:Print("Rival " .. marked.name .. " unmarked." .. suffix)
+    elseif word == "off" then
+        self:Print("No rival is marked.")
+    else
+        self:Print("Rival: target a hostile player first.")
+    end
+end
+
+-- The RIVAL plate (the State section, the flyout): { on, style, text,
+-- title, lines = { tooltip lines }, name, class, key }. Lit (the rival's
+-- plate) while there is a rival, whose name and class (nil: not known yet)
+-- it then has; unlit in a real duel; key changes whenever it should be
+-- redrawn.
+function addon:RivalPlate()
+    local State = self.State
+    local values = State and State.values or {}
+    local rival, name = values.RIVAL, values.DUEL_NAME
+    local function who()
+        return tostring(name) .. (values.DUEL and (" (" .. self.Bank.SectionName(values.DUEL) .. ")") or "")
+    end
+    local plate
+    if rival == "ARENA" or rival == "WORLD" then
+        plate = { on = true, style = "flagrival", text = "RIVAL", name = name, class = values.DUEL,
+            title = "Rival: " .. who(),
+            lines = rival == "ARENA"
+                and { "The arena's last opponent (" .. tostring(values.DUEL_UNIT) .. "): your duel macros follow them.",
+                    "Click to set them aside for this match." }
+                or { "Marked by you: your duel macros follow them until unmarked.", "Click to unmark them." } }
+    elseif rival == "NO" then
+        plate = { style = "flagoff", text = "RIVAL: duel", title = "In a duel with " .. who(),
+            lines = { "The duel opponent is the duel's; no rival meanwhile." } }
+    elseif State and State.arenaRivalAside and State:ArenaRivalIndex() then
+        plate = { style = "flagoff", text = "RIVAL", title = "Rival set aside",
+            lines = { "The arena's last opponent is set aside for this match.", "Click to bring them back." } }
+    else
+        local automatic = State and State:ArenaRivalOn()
+        plate = { style = "flagoff", text = "RIVAL", title = "Rival",
+            lines = values.INSTANCE == "ARENA"
+                and { automatic and "Comes by itself, once one opponent is left alive."
+                    or "Off in arenas; switch it on in Settings, under Rival." }
+                or { "Click to mark your target (a hostile player): your duel macros follow them.",
+                    automatic and "In an arena, the last opponent alive is one by itself." or nil } }
+    end
+    plate.key = tostring(rival) .. ">" .. tostring(name) .. ">" .. tostring(values.DUEL) .. ">" .. plate.text
+        .. ">" .. table.concat(plate.lines, ">")
+    return plate
 end
 
 -- /qmc pin / unpin (§6.1): decide who a class placeholder means in the
@@ -1636,9 +1933,12 @@ function addon:ApplyMutesToAll(stats)
     end
 end
 
--- Whether any active template has a mode of this name.
+-- Whether any active template has a mode of this name (BASE: any template).
 function addon:HasMode(mode)
     for _, template in ipairs(self.runtime.active) do
+        if mode == self.Compiler.BASE_MUTES and template.parsed then
+            return true
+        end
         for _, existing in ipairs(template.parsed and template.parsed.modes or {}) do
             if existing.name == mode then
                 return true
@@ -1847,9 +2147,7 @@ end
 function addon:SetWindowSize(size)
     self.db.settings.windowSize = size ~= "normal" and size or nil
     self:ApplyWindowSize()
-    if self.UI and self.UI.rail then
-        self.UI:RefreshRail()
-    end
+    self.Settings:Refresh()
 end
 
 -- Puts every open window at the current size; popups take it when opened.
@@ -1859,8 +2157,7 @@ function addon:ApplyWindowSize()
     self.IconPicker:Cancel()
     self.MuteDialog:Cancel()
     local UI = self.UI
-    local bank = self.BankUI
-    for _, window in pairs({ UI and UI.window, UI and UI.textWindow and UI.textWindow.window, bank and bank.window }) do
+    for _, window in pairs({ UI and UI.window, UI and UI.textWindow and UI.textWindow.window }) do
         window:ApplyScale()
     end
     -- Text measured at the old scale no longer fits (fonts snap to whole
@@ -1883,7 +2180,7 @@ SlashCmdList.WOWMACROCOMPILER = function(input)
     local command, rest = (input or ""):match("^(%S*)%s*(.-)$")
     command = string.lower(command or "")
     if command == "" then
-        addon.UI:Toggle()
+        addon.UI:TogglePage("compiler")
     elseif command == "duel" then
         if not addon.db then
             return
@@ -1904,7 +2201,7 @@ SlashCmdList.WOWMACROCOMPILER = function(input)
             end
             addon:Print("Stored succubus " .. petName .. " for " .. warlockName .. ".")
             if liveChanged then
-                addon:HandleStateChange({ "DUEL" })
+                addon:HandleStateChange({ "DUEL", "CAST" })
             end
         elseif subcommand == "list" then
             local filter = trim(argument or "")
@@ -1922,7 +2219,12 @@ SlashCmdList.WOWMACROCOMPILER = function(input)
             local LIST_LIMIT = 30
             addon:Print("Stored succubi (" .. (filter ~= "" and (#rows .. " match, of " .. total) or total) .. "):")
             for index = 1, math.min(#rows, LIST_LIMIT) do
-                addon:Print("  " .. rows[index].warlock .. " - " .. rows[index].name)
+                local row = rows[index]
+                local line = "  " .. row.warlock .. " - " .. row.name
+                if row.talent then
+                    line = line .. " (Improved Succubus " .. row.talent .. "/3)"
+                end
+                addon:Print(line)
             end
             if #rows > LIST_LIMIT then
                 addon:Print("  ... " .. (#rows - LIST_LIMIT) .. " more; narrow it with /qmc duel list <text>.")
@@ -1942,7 +2244,7 @@ SlashCmdList.WOWMACROCOMPILER = function(input)
             if liveChanged then
                 -- The live duel opponent just lost their succubus name:
                 -- DUEL-watching templates must recompile without it.
-                addon:HandleStateChange({ "DUEL" })
+                addon:HandleStateChange({ "DUEL", "CAST" })
             end
         else
             addon:Print("Usage: /qmc duel add <warlock name> <succubus name> -- store a succubus name manually.")
@@ -1972,11 +2274,21 @@ SlashCmdList.WOWMACROCOMPILER = function(input)
                 addon:Print(text)
             end
         end
+    elseif command == "notify" then
+        if not addon.db then
+            return
+        end
+        addon.NotifyWindow:Open()
     elseif command == "flag" then
         if not addon.db or not addon.State or not addon.State.values then
             return
         end
         addon:FlagCommand(rest)
+    elseif command == "rival" then
+        if not addon.db or not addon.State or not addon.State.values then
+            return
+        end
+        addon:RivalCommand(rest)
     elseif command == "pin" or command == "unpin" then
         if not addon.db or not addon.State or not addon.State.values then
             return
@@ -1996,7 +2308,9 @@ SlashCmdList.WOWMACROCOMPILER = function(input)
             addon:UnmuteCommand(rest)
         end
     else
-        addon:Print("Commands: /qmc (window), /qmc guide [page] (the guide), /qmc minimap (hide/show its button), /qmc tab (hide/show the screen-edge flyout), /qmc flag [NAME [on|off]], /qmc pin [CLASS [Name]], /qmc pin ANY [Name], /qmc unpin [CLASS or ANY], /qmc mute [MODE Line[; Line...]], /qmc unmute [MODE [Line...]], "
+        addon:Print("Commands: /qmc (window), /qmc guide [page] (the guide), /qmc minimap (hide/show its button), /qmc tab (hide/show the screen-edge flyout), "
+            .. "/qmc notify (alert settings), "
+            .. "/qmc flag [NAME [on|off]], /qmc rival [off], /qmc pin [CLASS [Name]], /qmc pin ANY [Name], /qmc unpin [CLASS or ANY], /qmc mute [MODE Line[; Line...]], /qmc unmute [MODE [Line...]], "
             .. "/qmc duel add <warlock> <succubus>, /qmc duel list [text], /qmc duel forget <name>")
     end
 end

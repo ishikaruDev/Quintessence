@@ -18,6 +18,8 @@ sources:
     punctuation, the euro sign and the trade mark sign;
   - thickened to a Medium weight: every outline grown by 16 units (of
     1000) on each side, and each letter's width by 32;
+  - the gap between the stem and the dot of the exclamation marks widened
+    to 110 units;
   - renamed "Quintessence Adventor Medium" (file QuintessenceAdventor.ttf),
     as the license requests of modified fonts.
 

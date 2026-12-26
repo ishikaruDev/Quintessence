@@ -4,15 +4,16 @@ local Theme = addon.Theme
 
 --[[-----------------------------------------------------------------------------
 MuteDialog (addon.MuteDialog): mutes (§5.16) from the editor, without the
-/qmc mute command. It lists the open template's modes, one at a time, and
+/qmc mute command. It lists the open template's base (BASE: #DEFAULT and
+the #IFs before the first #MODE) and its modes, one at a time, and
 under the current one every line a mute entry could switch off, each with a
 checkbox: ticked = muted in that mode on this character. A tick runs exactly
 what /qmc mute MODE Entry runs (and an untick /qmc unmute MODE Entry), chat
 confirmation included. Mutes of the mode that match none of the template's
 lines are listed after them, so they can be unticked here too.
 
-In the dialogs' look (popup style A: panel border, dark iron inside the rim,
-gold section tab "MUTE LINES", soft shadow, veil over the main window):
+In the dialogs' look (Theme.CreatePopupLook, "Mute lines", a veil over the
+main window):
 
   [<]            DUEL             [>]
   [x] Global Thermal Sapper Charge
@@ -26,7 +27,8 @@ gold section tab "MUTE LINES", soft shadow, veil over the main window):
       (default: the dialogs' owner). Opening again replaces an open one.
   MuteDialog:SetMode(index), :NextMode(delta), :Toggle(row index),
   :Close(), :Cancel(), :IsShown(), :SetOffset(row), :Scroll(rows).
-  Fields: modes ({ name, text } per mode name, in source order), mode (the
+  Fields: modes ({ name, text } for BASE, then per mode name, in source
+  order), mode (the
   current index), list (the rows: { entry, muted = the stored entry or nil,
   extra = a mute no line of the template matches }), offset.
 
@@ -43,27 +45,29 @@ local ROWS = 8
 local ROW_H = 24
 local LIST_H = ROWS * ROW_H
 
-local RIM = 5             -- the panel art's rim
-local PAD = 18
+local PAD = Theme.POPUP_PAD
 local WIDTH = 380
-local BAR_GAP = 6
+local MARGIN = 8          -- round the rows in their well
+local BAR_INSET = 6       -- the scrollbar's, from the well's sides
 local BAR = Theme.SCROLLBAR_WIDTH
-local ROW_W = WIDTH - 2 * PAD - BAR_GAP - BAR
-local TAB_HALF = math.floor(Theme.SECTION_TAB_HEIGHT / 2)
+local BAR_ARROW = Theme.SCROLL_ARROW_HEIGHT
+local WELL_H = LIST_H + 2 * MARGIN
+local ROW_W = WIDTH - 2 * PAD - MARGIN - 3 - BAR - 2 * BAR_INSET
 
 local ARROW = 28          -- the guide's page arrows
 local BUTTON_WIDTH = 88
-local BUTTON_HEIGHT = 24
+local BUTTON_HEIGHT = 26
 
-local MODE_TOP = Theme.SECTION_TAB_HEIGHT + 12
-local LIST_TOP = MODE_TOP + ARROW + 10
-local NOTE_TOP = LIST_TOP + LIST_H + 8
-local BUTTONS_TOP = NOTE_TOP + 30
-local HEIGHT = BUTTONS_TOP + BUTTON_HEIGHT + 16
+local MODE_TOP = Theme.POPUP_CONTENT_TOP
+local WELL_TOP = MODE_TOP + ARROW + 10
+local LIST_TOP = WELL_TOP + MARGIN
+local NOTE_TOP = WELL_TOP + WELL_H + 8
+local BUTTONS_TOP = NOTE_TOP + 28 + Theme.POPUP_BUTTON_GAP
+local HEIGHT = BUTTONS_TOP + BUTTON_HEIGHT + Theme.POPUP_BOTTOM
 -- No #MODE: only the message and Close, in a smaller dialog.
 local EMPTY_LINES_H = 32        -- two lines of QuintessenceFontHighlight
-local COMPACT_BUTTONS_TOP = MODE_TOP + EMPTY_LINES_H + 14
-local COMPACT_HEIGHT = COMPACT_BUTTONS_TOP + BUTTON_HEIGHT + 16
+local COMPACT_BUTTONS_TOP = MODE_TOP + EMPTY_LINES_H
+local COMPACT_HEIGHT = COMPACT_BUTTONS_TOP + BUTTON_HEIGHT + Theme.POPUP_BOTTOM
 
 MuteDialog.ROWS, MuteDialog.WIDTH, MuteDialog.HEIGHT, MuteDialog.COMPACT_HEIGHT = ROWS, WIDTH, HEIGHT, COMPACT_HEIGHT
 
@@ -77,11 +81,13 @@ end
 
 local function Row_OnEnter(row)
     row.hovered = true
-    row.text:SetTextColor(unpack(Theme.colors.gold))
+    Theme.SetPiece(row.box, "check-hover")
+    row.text:SetTextColor(unpack(Theme.colors.label))
 end
 
 local function Row_OnLeave(row)
     row.hovered = false
+    Theme.SetPiece(row.box, "check-box")
     MuteDialog:PaintRow(row)
 end
 
@@ -93,22 +99,19 @@ local function createRow(parent)
     row:SetScript("OnClick", Row_OnClick)
     row:SetScript("OnEnter", Row_OnEnter)
     row:SetScript("OnLeave", Row_OnLeave)
-    local boxWidth, boxHeight = Theme.PieceSize("check-box")
+    local boxWidth = Theme.PieceSize("check-box")
     local box = row:CreateTexture(nil, "ARTWORK")
-    box:SetWidth(boxWidth)
-    box:SetHeight(boxHeight)
-    box:SetPoint("LEFT", row, "LEFT", 0, 0)
-    Theme.SetPiece(box, "check-box")
+    Theme.PlacePiece(box, "check-box", row, "LEFT")
     local checkWidth, checkHeight = Theme.PieceSize("check-mark")
     local check = row:CreateTexture(nil, "OVERLAY")
     check:SetWidth(checkWidth)
     check:SetHeight(checkHeight)
-    check:SetPoint("CENTER", box, "CENTER", 1, 1)
+    check:SetPoint("CENTER", box, "CENTER", 0, 0)
     Theme.SetPiece(check, "check-mark")
     local text = row:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     text:SetJustifyH("LEFT")
     text:SetHeight(ROW_H)
-    text:SetPoint("LEFT", box, "RIGHT", 6, 0)
+    text:SetPoint("LEFT", row, "LEFT", boxWidth + 8, 0)
     text:SetPoint("RIGHT", row, "RIGHT", 0, 0)
     row.box, row.check, row.text = box, check, text
     return row
@@ -154,11 +157,7 @@ local function createArrow(frame, piece, x, delta)
     Theme.SetButtonPiece(button, "Normal", piece)
     Theme.SetButtonPiece(button, "Highlight", piece .. "-hover")
     Theme.SetButtonPiece(button, "Pushed", piece .. "-pressed")
-    Theme.SetButtonPiece(button, "Disabled", piece)
-    local disabled = button.GetDisabledTexture and button:GetDisabledTexture()
-    if disabled and disabled.SetDesaturated then
-        disabled:SetDesaturated(true)
-    end
+    Theme.SetButtonPiece(button, "Disabled", piece .. "-disabled")
     button:SetScript("OnClick", function()
         MuteDialog:NextMode(delta)
     end)
@@ -199,19 +198,7 @@ function MuteDialog:Build()
     catcher:SetScript("OnMouseWheel", Catcher_OnMouseWheel)
     self.catcher = catcher
 
-    -- Popup style A, as Dialog:Build: the panel starts at the tab's middle.
-    local body = CreateFrame("Frame", nil, frame)
-    body:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -TAB_HALF)
-    body:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
-    self.body = body
-    self.shadow = Theme.CreateShadow(body)
-    self.panel = Theme.CreatePanel(body, "BACKGROUND")
-    self.background = Theme.CreateBackground(body, "BORDER", 0)
-
-    local tab = Theme.CreateSectionTab(frame)
-    tab:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-    tab:SetText("Mute Lines")
-    self.tab = tab
+    Theme.CreatePopupLook(self, frame, "Mute lines")
 
     -- Texts on a frame of their own, raised with the other children: on the
     -- base frame they would sit under the panel and its background.
@@ -223,14 +210,22 @@ function MuteDialog:Build()
     self.prevButton = createArrow(frame, "guide-prev", PAD, -1)
     self.nextButton = createArrow(frame, "guide-next", WIDTH - PAD - ARROW, 1)
     local modeText = texts:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalLarge")
-    modeText:SetPoint("CENTER", frame, "TOPLEFT", WIDTH / 2, -(MODE_TOP + ARROW / 2))
-    modeText:SetTextColor(unpack(Theme.colors.gold))
+    modeText:SetTextColor(unpack(Theme.colors.ink))
+    modeText:SetPoint("CENTER", frame, "TOP", 0, -(MODE_TOP + ARROW / 2))
     self.modeText = modeText
+
+    -- The rows lie in a well.
+    local well = CreateFrame("Frame", nil, frame)
+    well:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -WELL_TOP)
+    well:SetWidth(WIDTH - 2 * PAD)
+    well:SetHeight(WELL_H)
+    Theme.CreatePanel(well)
+    self.well = well
 
     self.rows = {}
     for slot = 1, ROWS do
         local row = createRow(frame)
-        row:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -(LIST_TOP + (slot - 1) * ROW_H))
+        row:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD + MARGIN + 3, -(LIST_TOP + (slot - 1) * ROW_H))
         self.rows[slot] = row
     end
 
@@ -257,8 +252,8 @@ function MuteDialog:Build()
     bar:SetValueStep(1)
     bar:SetValue(0)
     bar:Hide()
-    bar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, -(LIST_TOP + BAR))
-    bar:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -PAD, -(LIST_TOP + LIST_H - BAR))
+    bar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD - BAR_INSET, -(WELL_TOP + BAR_INSET + BAR_ARROW))
+    bar:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -PAD - BAR_INSET, -(WELL_TOP + WELL_H - BAR_INSET - BAR_ARROW))
     local upButton, downButton = Theme.ScrollBarButtons(bar)
     Theme.SkinScrollBar(bar, upButton, downButton)
     if upButton then
@@ -288,12 +283,14 @@ function MuteDialog:IsShown()
     return self.frame ~= nil and self.frame:IsShown() and self.isOpen == true
 end
 
--- The template's modes, one per name (a name's segments joined), in
--- source order.
+-- The template's base (unless it starts with a #MODE), then its modes, one
+-- per name (a name's segments joined), in source order.
 local function readModes(source)
     local modes, byName = {}, {}
     for _, segment in ipairs(addon.Compiler.SplitModes(source or "")) do
-        if segment.kind == "MODE" and segment.name ~= "?" then
+        if segment.kind == "BASE" and segment.text:find("%S") then
+            table.insert(modes, { name = addon.Compiler.BASE_MUTES, parts = { segment.text } })
+        elseif segment.kind == "MODE" and segment.name ~= "?" then
             local mode = byName[segment.name]
             if not mode then
                 mode = { name = segment.name, parts = {} }
@@ -352,7 +349,7 @@ function MuteDialog:PaintRow(row)
     end
     if item.muted then row.check:Show() else row.check:Hide() end
     if row.hovered then
-        row.text:SetTextColor(unpack(Theme.colors.gold))
+        row.text:SetTextColor(unpack(Theme.colors.label))
     elseif item.extra then
         row.text:SetTextColor(unpack(Theme.colors.dim))
     else
@@ -360,7 +357,7 @@ function MuteDialog:PaintRow(row)
     end
 end
 
--- Full (a mode's list) or compact (no #MODE: the message and Close).
+-- Full (a mode's list) or compact (an empty template: the message and Close).
 function MuteDialog:Layout(compact)
     if self.compact == compact then
         return
@@ -369,13 +366,14 @@ function MuteDialog:Layout(compact)
     local frame = self.frame
     local height = compact and COMPACT_HEIGHT or HEIGHT
     frame:SetHeight(height)
-    self.background:Layout(RIM, RIM, WIDTH - 2 * RIM, height - TAB_HALF - 2 * RIM)
     self.emptyText:ClearAllPoints()
-    self.emptyText:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -(compact and MODE_TOP or (LIST_TOP + 8)))
+    self.emptyText:SetPoint("TOPLEFT", frame, "TOPLEFT", compact and PAD or PAD + MARGIN + 4,
+        -(compact and MODE_TOP or (LIST_TOP + 5)))
     local close = self.closeButton.frame
     close:ClearAllPoints()
     close:SetPoint("TOPLEFT", frame, "TOPLEFT", WIDTH - PAD - BUTTON_WIDTH,
         -(compact and COMPACT_BUTTONS_TOP or BUTTONS_TOP))
+    if compact then self.well:Hide() else self.well:Show() end
 end
 
 -- Relabels the row slots for the current offset.
@@ -396,7 +394,7 @@ function MuteDialog:Refresh()
     local mode = self.modes[self.mode]
     self:Layout(mode == nil)
     if not mode then
-        self.emptyText:SetText("This template has no #MODE. Mutes switch lines off in a mode's branches.")
+        self.emptyText:SetText("This template is empty.")
         self.emptyText:Show()
     elseif #self.list == 0 then
         self.emptyText:SetText("No macro lines to mute in " .. mode.name .. ".")
@@ -406,7 +404,7 @@ function MuteDialog:Refresh()
     end
     self.modeText:SetText(mode and mode.name or "")
     self.noteText:SetText(mode and ("Ticked lines are left out of " .. mode.name
-        .. " in every template, on this character (/qmc mute).") or "")
+        .. " in every template, on this character.") or "")
     local several = #self.modes > 1
     for _, button in ipairs({ self.prevButton, self.nextButton }) do
         if several then button:Enable() else button:Disable() end
@@ -425,6 +423,7 @@ function MuteDialog:UpdateBar()
     local top = maxOffset(self)
     local bar = self.scrollbar
     if top > 0 then
+        Theme.SetThumbShare(bar, ROWS / #self.list)
         bar:SetMinMaxValues(0, top)
         bar:SetValue(self.offset)
         bar:Show()
@@ -540,7 +539,7 @@ function MuteDialog:Open(source, anchor)
     -- Child levels don't follow a later change of the parent's: set each.
     self.body:SetFrameLevel(level + Dialog.LEVEL_DIALOG + 1)
     local childLevel = level + Dialog.LEVEL_DIALOG + 3
-    self.tab:SetFrameLevel(childLevel)
+    self.well:SetFrameLevel(childLevel - 1)
     for _, child in ipairs({ self.texts, self.prevButton, self.nextButton, self.scrollbar }) do
         child:SetFrameLevel(childLevel)
     end

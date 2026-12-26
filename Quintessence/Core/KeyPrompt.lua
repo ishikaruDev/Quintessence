@@ -6,16 +6,15 @@ local Keys = addon.Keys
 --[[-----------------------------------------------------------------------------
 KeyPrompt (addon.KeyPrompt): binding a key to a template or a bank macro,
 opened by a right-click on a template's row, or the bank macro menu's "Key
-binding..." (keybinds-plan.md, "The prompt"). A popup in the
-dialogs' look (popup style A, as the mute dialog), over the window the row
-is in:
+binding...". A popup in the dialogs' look
+(Theme.CreatePopupLook), over the window the row is in:
 
-  [Key binding]
-  sample_template_2
-  Press a key or a mouse button. Escape closes.
-  Now: Alt-F (Rogue)
-  [ ] Rogue only                 (a General template's only)
-  [ ] Subtlety only
+  Key binding ---------------------------------------------------
+  [icon] sample_template_2
+         Press a key or a mouse button. Escape closes.
+  Now [Alt-F]
+  [ ] Rogue only        [ ] Subtlety only
+  (the first for a General template's only)
   Alt-F set. It overrides your binding: Action Button 3.
   [Clear]                                                    [Close]
 
@@ -33,26 +32,30 @@ Escape, Close or a click outside closes it.
 local KeyPrompt = {}
 addon.KeyPrompt = KeyPrompt
 
-local RIM = 5
-local PAD = 18
-local WIDTH = 340
-local TAB_HALF = math.floor(Theme.SECTION_TAB_HEIGHT / 2)
-local BUTTON_W = 88
-local BUTTON_H = 24
-local BOX_H = 24
+local PAD = Theme.POPUP_PAD
+local WIDTH = 350
+local BUTTON_W = 96
+local BUTTON_H = 26
+local BOX_H = 26
 
-local NAME_TOP = Theme.SECTION_TAB_HEIGHT + 12
-local HINT_TOP = NAME_TOP + 24
-local NOW_TOP = HINT_TOP + 20
-local BOXES_TOP = NOW_TOP + 24
+local NAME_TOP = Theme.POPUP_CONTENT_TOP
+local HINT_TOP = NAME_TOP + 20
+local ICON = 34           -- with its rim, two units thick
+local ICON_ROOM = ICON + 9
+local NOW_TOP = NAME_TOP + ICON + 11
+local CAP_H = 30
+local CAP_MIN_W, CAP_PAD = 70, 16
+local BOXES_TOP = NOW_TOP + CAP_H + 8
+local SPEC_X = 130        -- the second box, right of the first
 local GAP = 10
 local STATUS_LINE = 13      -- QuintessenceFontHighlightSmall's line, for a status not yet measured
 -- The height follows the content:
--- one or two boxes, the status only when there is one; it grows downward
+-- the status only when there is one; it grows downward
 -- from its top, which stays put.
 
 local ERROR_COLOR = "|cffff6060"
-local WHITE = Theme.ShadeCode(1)
+-- A key's cap, by what the key runs.
+local CAPS = { template = "key-template", macro = "key-macro" }
 
 -- Keys that only modify another.
 local MODIFIER_KEYS = { LSHIFT = true, RSHIFT = true, LCTRL = true, RCTRL = true, LALT = true, RALT = true,
@@ -64,6 +67,9 @@ local function held()
         .. ((IsControlKeyDown and IsControlKeyDown()) and "CTRL-" or "")
         .. ((IsShiftKeyDown and IsShiftKeyDown()) and "SHIFT-" or "")
 end
+
+-- Shared with the bind mode (BindMode.lua).
+KeyPrompt.Held, KeyPrompt.MODIFIER_KEYS = held, MODIFIER_KEYS
 
 local function Frame_OnKeyDown(frame, key)
     if key == "ESCAPE" then
@@ -140,30 +146,41 @@ function KeyPrompt:Build()
     catcher:SetScript("OnMouseDown", function() KeyPrompt:Cancel() end)
     self.catcher = catcher
 
-    -- Popup style A: the panel starts at the tab's middle.
-    local body = CreateFrame("Frame", nil, frame)
-    body:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -TAB_HALF)
-    body:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
-    self.body = body
-    Theme.CreateShadow(body)
-    Theme.CreatePanel(body, "BACKGROUND")
-    self.background = Theme.CreateBackground(body, "BORDER", 0)
-
-    local tab = Theme.CreateSectionTab(frame)
-    tab:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-    tab:SetText("Key binding")
-    self.tab = tab
+    Theme.CreatePopupLook(self, frame, "Key binding")
 
     -- Texts on a frame of their own, raised with the other children.
     local texts = CreateFrame("Frame", nil, frame)
     texts:SetAllPoints(frame)
     self.texts = texts
     self.nameText = line(texts, "QuintessenceFontNormalLarge", NAME_TOP)
-    self.nameText:SetTextColor(unpack(Theme.colors.gold))
+    self.nameText:SetTextColor(unpack(Theme.colors.ink))
     self.hintText = line(texts, "QuintessenceFontHighlightSmall", HINT_TOP)
     self.hintText:SetTextColor(unpack(Theme.colors.dim))
     self.hintText:SetText("Press a key or a mouse button. Escape closes.")
-    self.nowText = line(texts, "QuintessenceFontHighlight", NOW_TOP)
+    local icon = CreateFrame("Frame", nil, texts)
+    icon:SetWidth(ICON)
+    icon:SetHeight(ICON)
+    icon:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -NAME_TOP)
+    icon.texture = icon:CreateTexture(nil, "ARTWORK")
+    icon.texture:SetPoint("TOPLEFT", icon, "TOPLEFT", 2, -2)
+    icon.texture:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", -2, 2)
+    local rim = Theme.CreateSlice(icon, "OVERLAY")
+    rim:SetHollow(true)
+    rim:SetPiece("icon-slot")
+    self.icon = icon
+    -- "Now", then the key on its cap, in its owner's colour, then who has it here.
+    self.nowText = line(texts, "QuintessenceFontNormal", NOW_TOP + (CAP_H - 14) / 2 - Theme.CAP_FACE + 1)
+    local cap = CreateFrame("Frame", nil, texts)
+    cap:SetHeight(CAP_H)
+    cap.slice = Theme.CreateSlice(cap, "BACKGROUND")
+    cap.text = Theme.CreateCapText(cap)
+    self.cap = cap
+    local holder = texts:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
+    holder:SetPoint("LEFT", cap, "RIGHT", 8, Theme.CAP_FACE)
+    holder:SetPoint("RIGHT", frame, "RIGHT", -PAD, 0)
+    holder:SetJustifyH("LEFT")
+    holder:SetTextColor(unpack(Theme.colors.dim))
+    self.holderText = holder
     self.statusText = line(texts, "QuintessenceFontHighlightSmall", BOXES_TOP)
     self.statusText:SetJustifyV("TOP")
 
@@ -186,11 +203,39 @@ function KeyPrompt:Build()
     self.closeButton = makeButton(frame, CLOSE or "Close", function() self:Cancel() end)
 end
 
+-- The icon of what the key runs, with its name beside it; a flag or one of
+-- Quintessence's own actions has none.
+function KeyPrompt:ShowIcon()
+    local texture, left, right, top, bottom
+    if self.kind == "template" then
+        local scope, name = self.id:match("^([^:]+):(.+)$")
+        texture, left, right, top, bottom = addon.UI:TemplateIcon(scope, name)
+    elseif self.kind == "macro" then
+        local record = addon.Bank:Get(self.id)
+        texture = record and record.icon or addon.Macros.DEFAULT_ICON
+        left, right, top, bottom = 0.08, 0.92, 0.08, 0.92
+    end
+    local x = PAD
+    if texture then
+        self.icon.texture:SetTexture(texture)
+        self.icon.texture:SetTexCoord(left, right, top, bottom)
+        self.icon:Show()
+        x = PAD + ICON_ROOM
+    else
+        self.icon:Hide()
+    end
+    for text, y in pairs({ [self.nameText] = NAME_TOP, [self.hintText] = HINT_TOP }) do
+        text:ClearAllPoints()
+        text:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x, -y)
+        text:SetWidth(WIDTH - PAD - x)
+    end
+end
+
 -- Places the status (when there is one) and the buttons under the boxes,
 -- and sizes the popup to them.
 function KeyPrompt:Layout()
     local frame = self.frame
-    local y = (self.boxesBottom or BOXES_TOP) + GAP
+    local y = BOXES_TOP + BOX_H + GAP
     local status = self.statusText
     if (status:GetText() or "") ~= "" then
         status:ClearAllPoints()
@@ -204,13 +249,13 @@ function KeyPrompt:Layout()
     else
         status:Hide()
     end
+    y = y - GAP + Theme.POPUP_BUTTON_GAP
     for _, button in ipairs({ { self.clearButton, PAD }, { self.closeButton, WIDTH - PAD - BUTTON_W } }) do
         button[1].frame:ClearAllPoints()
         button[1].frame:SetPoint("TOPLEFT", frame, "TOPLEFT", button[2], -y)
     end
-    local height = y + BUTTON_H + 16
+    local height = y + BUTTON_H + Theme.POPUP_BOTTOM
     frame:SetHeight(height)
-    self.background:Layout(RIM, RIM, WIDTH - 2 * RIM, height - TAB_HALF - 2 * RIM)
 end
 
 function KeyPrompt:IsShown()
@@ -238,38 +283,49 @@ end
 function KeyPrompt:Refresh()
     local kind, id = self.kind, self.id
     self.nameText:SetText(self.name)
+    self:ShowIcon()
     local class = select(2, UnitClass("player"))
     local spec = addon.State and addon.State.values.PLAYER_SPEC
-    local y = BOXES_TOP
+    local specX = PAD
     if self.home then
         self.classBox.frame:Hide()
     else
         self.classBox:SetLabel(addon.Bank.SectionName(class) .. " only")
         self.classBox.frame:ClearAllPoints()
-        self.classBox.frame:SetPoint("TOPLEFT", self.frame, "TOPLEFT", PAD, -y)
+        self.classBox.frame:SetPoint("TOPLEFT", self.frame, "TOPLEFT", PAD, -BOXES_TOP)
         self.classBox.frame:Show()
-        y = y + BOX_H
+        specX = PAD + SPEC_X
     end
-    self.specBox:SetLabel(spec and (addon.BankUI.SpecName(spec) .. " only") or "Your spec only (no talents yet)")
+    self.classBox:SetWidth(SPEC_X)
+    self.specBox:SetWidth(WIDTH - PAD - specX)
+    self.specBox:SetLabel(spec and (addon.BankUI.SpecName(spec) .. " only") or "Spec only (no talents yet)")
     self.specBox:SetDisabled(spec == nil or self.blocked)
     self.classBox:SetDisabled(self.blocked)
     self.specBox.frame:ClearAllPoints()
-    self.specBox.frame:SetPoint("TOPLEFT", self.frame, "TOPLEFT", PAD, -y)
+    self.specBox.frame:SetPoint("TOPLEFT", self.frame, "TOPLEFT", specX, -BOXES_TOP)
     self.specBox.frame:Show()
-    self.boxesBottom = y + BOX_H
     self:Layout()
 
     local key = not self.blocked and Keys:KeyAt(kind, id, self:Scope())
+    self.cap:Hide()
+    self.holderText:SetText("")
     if self.blocked then
         self.nowText:SetText("")
     elseif key then
-        local text = "Now: " .. WHITE .. Keys.KeyText(key) .. "|r"
+        self.nowText:SetText("Now")
+        local cap = self.cap
+        cap.slice:SetPiece(CAPS[kind] or "key-quintessence")
+        cap.text:SetText(Keys.KeyText(key))
+        cap:SetWidth(math.max(CAP_MIN_W, math.ceil(cap.text:GetStringWidth() or 0) + CAP_PAD))
+        cap:ClearAllPoints()
+        cap:SetPoint("TOPLEFT", self.frame, "TOPLEFT",
+            PAD + math.ceil(self.nowText:GetStringWidth() or 0) + 8, -NOW_TOP)
+        cap:Show()
         local holder, level = Keys:HolderOf(key)
         if holder ~= self.name then
-            text = text .. "  " .. Theme.ShadeCode(0.53) .. "(here " .. (holder and (Keys.LevelName(level) .. "'s " .. holder) or "nothing")
-                .. " has it)|r"
+            self.holderText:SetText("(here " .. (holder and (Keys.LevelName(level) .. "'s " .. holder) or "nothing")
+                .. " has it)")
         end
-        self.nowText:SetText(text)
     else
         self.nowText:SetText(Theme.ShadeCode(0.53) .. "No key at this level.|r")
     end
@@ -297,13 +353,13 @@ function KeyPrompt:Press(key)
     if addon:IsInCombat() then
         text = text .. " It takes effect when combat ends."
     end
-    self:SetStatus(text)
+    self:SetStatus(Theme.ColorCode(Theme.colors.done) .. text .. "|r")
     self:Refresh()
 end
 
 function KeyPrompt:ClearKey()
     if Keys:Clear(self.kind, self.id, self:Scope()) > 0 then
-        self:SetStatus("Removed.")
+        self:SetStatus(Theme.ColorCode(Theme.colors.done) .. "Removed.|r")
     end
     self:Refresh()
 end
@@ -312,8 +368,9 @@ end
 local function setLevels(self, level)
     self.body:SetFrameLevel(level + 1)
     local childLevel = level + 3
-    self.tab:SetFrameLevel(childLevel)
     self.texts:SetFrameLevel(childLevel)
+    self.cap:SetFrameLevel(childLevel)
+    self.icon:SetFrameLevel(childLevel)
     for _, widget in ipairs({ self.classBox, self.specBox, self.clearButton, self.closeButton }) do
         -- Created on UIParent by AceGUI: set the strata, don't inherit it.
         widget.frame:SetFrameStrata(self.frame:GetFrameStrata())

@@ -2,10 +2,8 @@ local addon = WMacroCompiler
 local AceGUI = LibStub("AceGUI-3.0")
 local Theme = addon.Theme
 
--- Template-list row backgrounds, as final opaque colors { r, g, b }. The
--- list's panel is opaque and dark, so these read the same as the old
--- alpha-blended palette composited over black; opaque fills let adjacent
--- rows overlap by a pixel without visible seams (see Constructor).
+-- Template-list row colours. A row's plate takes its hue from its color
+-- divided by classScale (PlateTint): the plate's own light darkens it.
 addon.RowPalette = {
     -- selected = { 0.13, 0.26, 0.47 }, -- dark steel blue
     selected = { 0.08, 0.35, 0.30 }, -- lighter pine green
@@ -14,8 +12,8 @@ addon.RowPalette = {
     general = { 0.17, 0.17, 0.17 }, -- GENERAL scope rows
     classScale = 0.45, -- darkened class color for normal rows
     disabledScale = 0.10, -- even darker for disabled templates
-    hoverAlpha = 0.10,
-    frameHoverAlpha = 0.45, -- the hovered template row's frame (selected: full)
+    hoverAlpha = 0.28, -- the hovered row's plate (selected: full)
+    errorPlate = { 0.95, 0.22, 0.23 }, -- the plate of a row in error
 }
 
 -- The raw (unscaled) class color for a scope, or false for GENERAL / unknown
@@ -48,132 +46,73 @@ end
 --[[-----------------------------------------------------------------------------
 WMC-ListRow widget: one row in the template list.
 
-A plain Button with a full-row background texture, a hover glow, an optional
-collapse toggle (category headers: the theme's brass arrows), an optional
-clickable icon (templates; black square when no icon is set) in a drawn
-two-tone metal rim, and a left-justified label. The rim turns gold while the
-row is hovered or selected (SetSelected). A template row is framed in the
-panel's rim (the panel art with its interior cleared, scaled down) while
-selected or in error (SetError), and faintly while hovered; the fill then
-runs under the rim. Those rows' fill and hover glow use SharedMedia's
-Glamour4 texture when it is installed.
+A plain Button with an optional collapse toggle (category headers: the
+theme's gold arrows), an optional clickable icon (templates; black square when
+no icon is set) in a metal rim, and a left-justified label. The
+rim turns gold while the row is hovered or selected (SetSelected). A template
+row lies on the painted plate, in its class's hue, while selected, on a red one
+while in error (SetError), and on a faint one while hovered. A header has no
+plate: a quiet rule runs from its name to the row's end.
 
-A template's key, when it has one, ends the row in faint text (SetKeyText,
+A template's key, when it has one, ends the row on a small cap (SetKeyText,
 as an action button's hotkey); the label then stops short of it, a long
 name cut with "...".
 
 Callbacks: OnClick, OnRightClick, OnIconClick, OnToggle, OnEnter, OnLeave.
 -------------------------------------------------------------------------------]]
-local Type, Version = "WMC-ListRow", 6
+local Type, Version = "WMC-ListRow", 7
 
 local ROW_HEIGHT = 26      -- category headers (no icon)
 local ICON_ROW_HEIGHT = 32 -- template rows
-local ICON_SIZE = 22       -- the icon with its rim
+local ICON_SIZE = 26       -- the icon with its rim
+local ICON_RIM = 2         -- the rim, over the icon's edge
 -- Left inset for row content (header toggles, the label's right end).
 local PADDING = 3
 -- The icon's left inset; equals its vertical padding so the icon is
 -- uniformly padded, clear of the row frame's rim.
 local ICON_PADDING = (ICON_ROW_HEIGHT - ICON_SIZE) / 2
--- The row frame: the panel-rim piece at this scale (rim ~3 units, corners ~6).
-local FRAME_SCALE = 0.75
--- The fill's inset from the row's edges while framed: its edges end under
--- the rim (texels 1-3 of the art), clear of the rounded outer corners.
-local FRAME_FILL_INSET = 1.5
+local PLATE_INSET = 1        -- the plate's, from the row's top and bottom
+local RULE_GAP, RULE_MIN = 8, 24 -- a header's rule: after its name; a shorter one is left out
 local TOGGLE_SIZE = 12
 local KEY_GAP = 4            -- between the label and the key
-local KEY_COLOR = { Theme.Shade(0.62) }
+local KEY_CAP_PAD, KEY_CAP_HEIGHT = 7, 20 -- the key's small cap, round its letters
 local BLACK_SQUARE = "Interface\\Buttons\\WHITE8X8"
 -- Same corner-notch crop as UI.lua's editor icon (see comment there),
 -- applied here so the small row icons read as squares too.
 local ICON_ZOOM = 0.08
--- The selected, erroring and hovered template rows' fill: SharedMedia's
--- Glamour4 status-bar texture, tinted with the row's color. Without
--- SharedMedia the rows keep their flat fills.
-local GLAMOUR_TEXTURE = "Interface\\AddOns\\SharedMedia\\Media\\Statusbar\\Glamour4"
 
--- Whether the Glamour texture exists, probed once: SetTexture returns nil
--- for a file that isn't on disk.
-local glamourAvailable
-local function GlamourAvailable()
-    if glamourAvailable == nil then
-        local probe = UIParent:CreateTexture()
-        glamourAvailable = probe:SetTexture(GLAMOUR_TEXTURE) and true or false
-        probe:SetTexture(nil)
-        probe:Hide()
-    end
-    return glamourAvailable
+-- The drawn plate is grey light: the vertex colour that gives it the hue of
+-- the row color r, g, b.
+local function PlateTint(r, g, b)
+    local scale = addon.RowPalette.classScale
+    return math.min(1, r / scale), math.min(1, g / scale), math.min(1, b / scale)
 end
 
--- Paints a fill texture in a color: tinted Glamour on template rows that are
--- selected, in error or hovered (when SharedMedia is installed), a flat
--- color otherwise.
-local function PaintFill(self, texture, r, g, b, a)
-    if self.iconShown and (self.selected or self.error or self.hovered) and GlamourAvailable() then
-        texture:SetTexture(GLAMOUR_TEXTURE)
-        texture:SetVertexColor(r, g, b, a)
-    else
-        texture:SetTexture(r, g, b, a)
-        texture:SetVertexColor(1, 1, 1, 1)
-    end
-end
-
--- Repaints the row's fill and hover glow for its current state.
-local function UpdateFill(self)
-    local fill = self.fillColor
-    if fill then
-        PaintFill(self, self.background, fill[1], fill[2], fill[3], 1)
-    end
-    local glow = self.hoverColor
-    PaintFill(self, self.hover, glow[1], glow[2], glow[3], addon.RowPalette.hoverAlpha)
-end
-
--- The rim's inner line: brass at rest, gold while hovered or selected.
+-- The icon's rim: grey metal at rest, gold while hovered or selected.
 local function UpdateRim(self)
-    local color = (self.hovered or self.selected) and Theme.colors.gold or Theme.colors.rimBrass
-    self.rimInner:SetTexture(color[1], color[2], color[3], 1)
+    Theme.PlacePiece(self.rim, (self.hovered or self.selected) and "icon-slot" or "icon-slot-dull", self.iconButton)
 end
 
--- The panel frame: full while selected or in error, faint while hovered,
--- none at rest or on category headers (rows without an icon). The fill shrinks inside
--- the frame while it shows; otherwise it keeps its one-pixel overlap with
--- the row above (see Constructor).
-local function UpdateFrame(self)
-    local alpha = self.iconShown
-        and ((self.selected or self.error) and 1 or self.hovered and addon.RowPalette.frameHoverAlpha)
-    local background = self.background
-    background:ClearAllPoints()
-    if alpha then
-        background:SetPoint("TOPLEFT", self.frame, "TOPLEFT", FRAME_FILL_INSET, -FRAME_FILL_INSET)
-        background:SetPoint("BOTTOMRIGHT", self.frame, "BOTTOMRIGHT", -FRAME_FILL_INSET, FRAME_FILL_INSET)
-    else
-        background:SetPoint("TOPLEFT", self.frame, "TOPLEFT", 0, 1)
-        background:SetPoint("BOTTOMRIGHT", self.frame, "BOTTOMRIGHT")
+-- The plate: full while selected or in error, faint while hovered, none at
+-- rest or on category headers (rows without an icon).
+local function UpdatePlate(self)
+    local palette = addon.RowPalette
+    local full = self.selected or self.error
+    if not self.iconShown or not (full or self.hovered) then
+        self.plate:Hide()
+        return
     end
-    if alpha then
-        self.rowFrame:SetVertexColor(1, 1, 1, alpha)
-        self.rowFrame:Show()
+    local r, g, b
+    if self.error then
+        r, g, b = unpack(palette.errorPlate)
+    elseif full and self.fillColor then
+        r, g, b = PlateTint(unpack(self.fillColor))
     else
-        self.rowFrame:Hide()
+        local scale, glow = palette.classScale, self.hoverColor
+        r, g, b = PlateTint(glow[1] * scale, glow[2] * scale, glow[3] * scale)
     end
-    UpdateFill(self)
-end
-
--- The rim is two stacked fills, not line textures: the dark square at full
--- size, the brass one inset by exactly one screen pixel, the icon by two.
--- Each edge rounds to a pixel on its own, and two edges one pixel apart
--- always round one pixel apart, so both lines are exactly 1px wide at any
--- UI scale and any (fractional) row position. A thin line texture there
--- could draw 0 or 2 pixels wide. Re-read on every layout: the pixel size
--- follows the UI scale.
-local function LayoutRim(self)
-    local pixel = Theme.PixelSize(self.iconButton) or 1
-    local button = self.iconButton
-    self.rimInner:ClearAllPoints()
-    self.rimInner:SetPoint("TOPLEFT", button, "TOPLEFT", pixel, -pixel)
-    self.rimInner:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -pixel, pixel)
-    self.iconTexture:ClearAllPoints()
-    self.iconTexture:SetPoint("TOPLEFT", button, "TOPLEFT", 2 * pixel, -2 * pixel)
-    self.iconTexture:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -2 * pixel, 2 * pixel)
+    self.plate:SetVertexColor(r, g, b, full and 1 or palette.hoverAlpha)
+    self.plate:Show()
 end
 
 local function Row_OnClick(frame, button)
@@ -186,19 +125,17 @@ end
 
 local function Row_OnEnter(frame)
     local self = frame.obj
-    self.hover:Show()
     self.hovered = true
     UpdateRim(self)
-    UpdateFrame(self)
+    UpdatePlate(self)
     self:Fire("OnEnter")
 end
 
 local function Row_OnLeave(frame)
     local self = frame.obj
-    self.hover:Hide()
     self.hovered = false
     UpdateRim(self)
-    UpdateFrame(self)
+    UpdatePlate(self)
     self:Fire("OnLeave")
 end
 
@@ -222,17 +159,25 @@ local function LayoutRow(self)
     if self.iconShown then
         self.iconButton:ClearAllPoints()
         self.iconButton:SetPoint("LEFT", self.frame, "LEFT", left, 0)
-        LayoutRim(self)
         left = left + ICON_SIZE + 4
     end
     self.label:ClearAllPoints()
     self.label:SetPoint("LEFT", self.frame, "LEFT", left, 0)
     if self.keyShown then
-        self.keyLabel:ClearAllPoints()
-        self.keyLabel:SetPoint("RIGHT", self.frame, "RIGHT", -(ICON_PADDING + 1), 0)
-        self.label:SetPoint("RIGHT", self.keyLabel, "LEFT", -KEY_GAP, 0)
+        self.keyCap:SetWidth(math.ceil(self.keyLabel:GetStringWidth() or 0) + 2 * KEY_CAP_PAD)
+        self.label:SetPoint("RIGHT", self.keyCap, "LEFT", -KEY_GAP, 0)
     else
         self.label:SetPoint("RIGHT", self.frame, "RIGHT", -PADDING, 0)
+    end
+    local start = left + math.ceil(self.label:GetStringWidth() or 0) + RULE_GAP
+    local width = type(self.frame.width) == "number" and self.frame.width or self.frame:GetWidth() or 0
+    if not self.iconShown and width - PADDING - 1 - start >= RULE_MIN then
+        self.rule:ClearAllPoints()
+        self.rule:SetPoint("LEFT", self.frame, "LEFT", start, 0)
+        self.rule:SetPoint("RIGHT", self.frame, "RIGHT", -PADDING - 1, 0)
+        self.rule:Show()
+    else
+        self.rule:Hide()
     end
 end
 
@@ -248,16 +193,14 @@ local methods = {
         self.fillColor = nil
         self.hoverColor = { 1, 1, 1 } -- reset; class rows recolor via SetHoverColor
         UpdateRim(self)
-        UpdateFrame(self)
+        UpdatePlate(self)
         self.toggle:Hide()
         self.iconButton:Hide()
-        self.background:Hide()
-        self.hover:Hide()
         self.label:SetText("")
         self.label:SetTextColor(unpack(Theme.colors.text))
         self.keyShown = false
         self.keyLabel:SetText("")
-        self.keyLabel:Hide()
+        self.keyCap:Hide()
         self.frame:EnableMouse(true)
         LayoutRow(self)
     end,
@@ -267,54 +210,52 @@ local methods = {
         self.keyShown = text ~= nil and text ~= ""
         self.keyLabel:SetText(text or "")
         if self.keyShown then
-            self.keyLabel:Show()
+            self.keyCap:Show()
         else
-            self.keyLabel:Hide()
+            self.keyCap:Hide()
         end
         LayoutRow(self)
     end,
 
     ["SetText"] = function(self, text)
         self.label:SetText(text)
+        LayoutRow(self)
+    end,
+
+    ["OnWidthSet"] = function(self, width)
+        self.frame.width = width
+        LayoutRow(self)
     end,
 
     ["SetTextColor"] = function(self, r, g, b)
         self.label:SetTextColor(r, g, b)
     end,
 
-    -- Tints the hover glow (ADD-blended, so this is the color, not the
-    -- final on-screen brightness -- RowPalette.hoverAlpha still controls
-    -- intensity). Defaults back to white on every OnAcquire.
+    -- The hovered row's plate takes this color's hue. Defaults back to white
+    -- on every OnAcquire.
     ["SetHoverColor"] = function(self, r, g, b)
         self.hoverColor = { r or 1, g or 1, b or 1 }
-        UpdateFill(self)
+        UpdatePlate(self)
     end,
 
-    -- The selected template's row: its icon rim stays gold, and it is
-    -- framed.
+    -- The selected template's row: its icon rim stays gold, and it
+    -- lies on its plate.
     ["SetSelected"] = function(self, selected)
         self.selected = selected and true or false
         UpdateRim(self)
-        UpdateFrame(self)
+        UpdatePlate(self)
     end,
 
-    -- A template in error: its (red) row is framed like the selected one.
+    -- A template in error lies on a red plate.
     ["SetError"] = function(self, isError)
         self.error = isError and true or false
-        UpdateFrame(self)
+        UpdatePlate(self)
     end,
 
-    -- Row background color (flat, or tinted Glamour while selected / in
--- error / hovered); nil clears it.
+    -- The selected row's color (addon.TemplateRowColor); nil: none.
     ["SetRowBackground"] = function(self, r, g, b)
-        if not r then
-            self.fillColor = nil
-            self.background:Hide()
-            return
-        end
-        self.fillColor = { r, g, b }
-        UpdateFill(self)
-        self.background:Show()
+        self.fillColor = r and { r, g, b } or nil
+        UpdatePlate(self)
     end,
 
     ["SetIndent"] = function(self, pixels)
@@ -368,7 +309,7 @@ local methods = {
             self.iconButton:Show()
         end
         LayoutRow(self)
-        UpdateFrame(self)
+        UpdatePlate(self)
     end,
 }
 
@@ -381,26 +322,13 @@ local function Constructor()
     frame:SetScript("OnEnter", Row_OnEnter)
     frame:SetScript("OnLeave", Row_OnLeave)
 
-    local background = frame:CreateTexture(nil, "BACKGROUND")
-    -- Extend one pixel above the frame's top: each row then repaints the
-    -- boundary with the row above it in its own opaque color, so fractional
-    -- screen positions can't produce a thin dark seam between contrasting
-    -- rows. The first row's extra pixel is clipped by the scroll viewport.
-    background:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 1)
-    background:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT")
-    background:Hide()
-
-    local hover = frame:CreateTexture(nil, "ARTWORK")
-    hover:SetAllPoints()
-    hover:SetBlendMode("ADD")
-    hover:Hide()
-
-    -- Above the fill and the hover glow; the icon (a child frame) is above it.
-    local rowFrame = Theme.CreateSlice(frame, "ARTWORK", 1)
-    rowFrame:SetScale(FRAME_SCALE)
-    rowFrame:SetHollow(true) -- the rim's middle is empty: skip the texture
-    rowFrame:SetPiece("panel-rim")
-    rowFrame:Hide()
+    -- Under the label; the icon (a child frame) is above it.
+    local plate = Theme.CreateSlice(frame, "BACKGROUND")
+    plate:SetOutset(0, 0, -PLATE_INSET, -PLATE_INSET)
+    plate:SetPiece("selection")
+    plate:Hide()
+    local rule = Theme.CreateRule(frame)
+    rule:Hide()
 
     local toggle = CreateFrame("Button", nil, frame)
     toggle:SetWidth(TOGGLE_SIZE + 4)
@@ -420,16 +348,12 @@ local function Constructor()
     iconButton:SetScript("OnLeave", Row_OnLeave)
     iconButton:Hide()
 
-    -- The rim (see LayoutRim): dark bronze outside, brass inside it.
-    local dark = Theme.colors.rimDark
-    local rimOuter = iconButton:CreateTexture(nil, "BACKGROUND")
-    rimOuter:SetAllPoints(iconButton)
-    rimOuter:SetTexture(dark[1], dark[2], dark[3], 1)
-    local rimInner = iconButton:CreateTexture(nil, "BORDER")
-
     local iconTexture = iconButton:CreateTexture(nil, "ARTWORK")
+    iconTexture:SetPoint("TOPLEFT", iconButton, "TOPLEFT", ICON_RIM, -ICON_RIM)
+    iconTexture:SetPoint("BOTTOMRIGHT", iconButton, "BOTTOMRIGHT", -ICON_RIM, ICON_RIM)
+    local rim = iconButton:CreateTexture(nil, "OVERLAY")
 
-    local label = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
+    local label = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     label:SetJustifyH("LEFT")
     label:SetJustifyV("MIDDLE")
     -- (one line: a long name is cut, not wrapped under the key)
@@ -437,22 +361,25 @@ local function Constructor()
         label:SetWordWrap(false)
     end
 
-    local keyLabel = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
-    keyLabel:SetJustifyH("RIGHT")
-    keyLabel:SetTextColor(KEY_COLOR[1], KEY_COLOR[2], KEY_COLOR[3])
-    keyLabel:Hide()
+    local keyCap = CreateFrame("Frame", nil, frame)
+    keyCap:SetHeight(KEY_CAP_HEIGHT)
+    keyCap:SetPoint("RIGHT", frame, "RIGHT", -ICON_PADDING - 2, 0)
+    Theme.CreateSlice(keyCap, "BACKGROUND"):SetPiece("key-small")
+    keyCap:Hide()
+    local keyLabel = keyCap:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
+    keyLabel:SetPoint("CENTER", keyCap, "CENTER", 0, Theme.CAP_FACE)
+    keyLabel:SetTextColor(unpack(Theme.colors.text))
 
     local widget = {
         frame = frame,
-        background = background,
-        hover = hover,
-        rowFrame = rowFrame,
+        plate = plate,
+        rule = rule,
         toggle = toggle,
         toggleArt = toggleArt,
         iconButton = iconButton,
         iconTexture = iconTexture,
-        rimOuter = rimOuter,
-        rimInner = rimInner,
+        rim = rim,
+        keyCap = keyCap,
         label = label,
         keyLabel = keyLabel,
         indent = 0,

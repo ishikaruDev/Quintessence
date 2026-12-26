@@ -7,29 +7,26 @@ local Dialog = addon.Dialog
 local Menu = addon.Menu
 
 --[[-----------------------------------------------------------------------------
-BankUI (addon.BankUI): the Macro Bank window (/qmb), in place of Blizzard's
-macro window (Takeover.lua). bank-plan.md, phases 2 and 3.
+BankUI (addon.BankUI): the Macro Bank, the window's Macros page (/qmb), in
+place of Blizzard's macro window (Takeover.lua).
 
-  left:   the General and Character slots side by side, each a panel
-          under a tab with its count ("GENERAL 12 / 36"; free slots drawn
-          empty); the tab in use is lit; New, Delete.
+  column: the bank (Store.lua): the section (General or a class), search,
+          the list (categories, their macros; white: in a slot of this
+          character), Load, New Category, Import. Right-click a macro or a
+          category for the rest; Shift-right-click a macro for its key
+          prompt. The bank's settings: the Settings page, at Macro bank.
+  page:   the General and Character slots side by side, each a panel
+          under a heading with its count ("General 12 / 36"; free slots
+          drawn empty); the tab in use is lit; New, Delete.
           A click selects a macro (and its tab), a click on a free slot
           starts a new macro there, a drag puts it on the cursor (for the
-          action bars).
-  under:  the editor: icon (the icon picker), name, Save / Revert,
-          in the text box, a column of icons: Bank, Template, Send (to
-          another player: Send.lua);
-          where the macro is (bank, slot), the text, and under it its
-          length (past 255: a long macro, Macros.lua) with the status line
-          at the row's right end.
-          Under them, the loadouts (Loadouts.lua): the one chosen, Apply,
-          Settings (the settings popup: Settings.lua), and what it loads
-          and when this character uses it.
-  right:  the bank (Store.lua): the section (General or a class), search,
-          the list (categories, their macros; white: in a slot of this
-          character), Load, New category; the gear by the section opens
-          the settings' Bank tab, the book the guide (its Macros part). Right-click a
-          macro or a category for the rest.
+          action bars), a Shift-right-click opens its key prompt.
+  under:  the editor: the macro's name and tab, and where it is in the bank;
+          icon (the icon picker), name (Enter on a new macro goes on to its
+          text), Save / Revert / Duplicate; the text, in its box a column of
+          icons: Bank, Template, Key, Send (to another player: Send.lua);
+          under it its length (past 255: a long macro, Macros.lua) with the
+          status line at the row's right end.
 
 The editor holds a slot's macro, a bank macro, or a new one that Save
 creates in the tab in use, or (a category's "Create a new macro") in that
@@ -47,71 +44,67 @@ never trusted as a number.
   BankUI:Toggle(), :Show(), :Hide(), :IsShown()
   BankUI:SelectTab(tab), :Load(index or nil), :LoadBank(id), :New(),
   :NewInBank(section, category), :CreateInBank(section, category),
-  :Save(), :Revert(), :DeleteSelected(), :PickIcon(), :Refresh(),
+  :Save(), :Revert(), :DeleteSelected(), :DuplicateSelected(),
+  :DuplicateBank(id), :DuplicateSlot(index), :BindBank(id), :BindSlot(index),
+  :PickIcon(), :Refresh(),
   :RefreshBank(), :IsDirty(), :SetSection(section), :SaveToBank(category),
-  :LoadSelected(wholeCategory), :ImportMacroBank(), :SendSelected()
-  Fields: window, tab, selected (a slot index or nil), bankId (a bank id
+  :LoadSelected(wholeCategory), :ImportMacroBank(), :SendSelected(),
+  :ExportMacro(id), :ExportCategory(section, category), :ExportLoadout(name),
+  :OpenImport(forLoadout), :ImportText(text, without) (Exchange.lua's text, in
+  the compiler's text window; a loadout that carries bars or keys
+  asks first: without nil)
+  Fields: window (the one window), page, tab, selected (a slot index or nil), bankId (a bank id
   or nil), newPlace (a new macro's { section, category } in the bank, or
   nil), section, filter, cells, bankRows (the list's rows: .id or
   .category), nameBox, textArea, saveButton, revertButton, deleteButton,
-  toBankButton, sendButton, loadButton, tabLabels, linkLine, counter, status. cells
+  toBankButton, sendButton, loadButton, importButton, tabLabels, linkLine, counter, status. cells
   and tabLabels are per tab: cells.general[slot].
 -------------------------------------------------------------------------------]]
 local BankUI = { tab = "general", cells = {}, bankRows = {}, section = "GENERAL", filter = "" }
 addon.BankUI = BankUI
 
-addon.BANK_TITLE = "Quintessence Macros"
-
-local STYLE = "bank"
--- The slots are a strip over the editor, as wide as its text box; the
--- bank's column on the right. No title plate (the text box's tab names the
--- macro); one gap everywhere; the loadout unframed, level with the bank's
--- buttons. The slots' panel is as wide as the text box's (not the widget,
--- whose scrollbar column is outside the box). General and Character side
--- by side, General 9 x 4 (its 36), Character 5 x 4 (its 18 and two spare),
--- each under a tab with its count; together as wide as the text box.
-local LEFT_WIDTH = 639          -- the text box's widget
-local GRID_WIDTH = LEFT_WIDTH - Theme.BOX_RIGHT_INSET
+-- The page, from its top left. The darker column with the bank: its fields,
+-- the list's well and the buttons under it.
+local COLUMN_WIDTH = 258
+local COLUMN_X, COLUMN_INNER = 14, 232
+local SECTION_TOP, SEARCH_TOP, LIST_TOP = 4, 54, 110
+local LIST_BOTTOM, COLUMN_BUTTONS_TOP = 594, 606
+local LOAD_WIDTH, NEW_CATEGORY_WIDTH, IMPORT_WIDTH, COLUMN_BUTTON_GAP = 58, 90, 74, 5
+-- The rest: General and Character side by side, General 9 x 4 (its 36),
+-- Character 5 x 4 (its 18 and two spare), each under its heading; the editor
+-- under them, as wide.
+local LEFT, WIDTH = 270, 626
 local SLOT_COLUMNS = { general = 9, character = 5 }
 local SLOT_ROWS = 4
--- Each slot: the text box's panel piece, its rim 3 units; the icon inside.
-local CELL = 37
-local SLOT_RIM = 3
-local CELL_GAP = 3
-local PITCH = CELL + CELL_GAP
-local GRID_PAD = 13
-local IDLE_TAB_ALPHA = 0.55     -- the tab not in use
-local TOP = 17                  -- below the title plate
-local GAP = 8                   -- between the left column's blocks
-local BUTTON_GAP = 6
-local BUTTON_HEIGHT = 24
-local ROW_GAP = 8
-
-local NAME_WIDTH = 150
-local NAME_ROW_HEIGHT = 42      -- the name box: its label (18) and field (24)
-local ICON_SIZE = 32
-local EDITOR_BUTTON_WIDTH = 76
+-- Each slot: its rim (Theme.CreateSlotRing), the icon inside it.
+local CELL = Theme.SLOT_SIZE
+local SLOT_RIM = Theme.SLOT_RIM
+local PITCH = 42
+local GRID_PAD = 8
+local GRID_TOP = 42             -- the slots' wells, their headings over them
+local SLOT_BUTTONS_TOP = 231    -- New, Delete
+local HEADING_TOP = 269         -- the open macro's name
+local ICON_TOP, ICON_SIZE = 293, 36
+local FIELD_TOP = 298           -- the name and the buttons on its row
+local NAME_LABEL_X, NAME_X, NAME_WIDTH = 45, 84, 254
+local SAVE_X, REVERT_X, DUPLICATE_X = 350, 444, 538
+local BUTTON_WIDTH, LAST_BUTTON_WIDTH = 86, 88
+local TEXT_TOP, TEXT_LINES = 338, 17 -- the box ends level with the list
+local COUNTER_TOP = 601
+local GAP = 8
 local LINE_HEIGHT = 16
-
-local RIGHT_WIDTH = 240
-local LOADOUT_WIDTH = 240
-local FIELD_HEIGHT = 42         -- a labelled field
-local BOTTOM_CLEAR = 13         -- above the bottom band (and, with the pipe frame, its corner gear)
 local CATEGORY_INDENT = 16
 
 local ICON_ZOOM = 0.08
 local NAME_INSET = 0            -- the name's margin inside the icon
-local EMPTY_SHADE = 0.05
-local SELECTED_GLOW = "Interface\\Buttons\\CheckButtonHilight"
-local GEAR_SIZE = 24             -- the field's height (the chevron's art is 24 tall)
-local GEAR_ICON = "Interface\\Icons\\INV_Misc_Gear_01"
 local HOVER_ALPHA = 0.15
 
 local ERROR_COLOR = "|cffff4040"
 local OK_COLOR = "|cff80ff80"
 local NOTE_COLOR = "|cffffff80"
-local DIM_COLOR = Theme.ShadeCode(0.5)
+local DIM_COLOR = Theme.DIM_CODE
 local CAPTION_COLOR = "|cff99ccff"
+local COUNT_COLOR = "|cffb9ad96" -- how full a tab is: the labels' colour
 
 local function tabName(tab)
     return Macros.TAB_NAMES[tab]
@@ -152,7 +145,7 @@ Dialog:Register("QMB_DISCARD_CHANGES", {
     hint = "Esc to keep editing",
     owner = bankWindow,
     buttons = {
-        { text = "Save", action = function() BankUI:GuardSave() end },
+        { text = "Save", style = "gold", action = function() BankUI:GuardSave() end },
         { text = "Discard", style = "red", action = function() BankUI:GuardDiscard() end },
     },
     default = 1,
@@ -337,7 +330,7 @@ Dialog:Register("QMB_SEND_MACRO", {
 Dialog:Register("QMB_IMPORT_BINDPAD", {
     title = "BindPad",
     text = "BindPad has %s with keys or macros. Bring its macros into the bank and its keys into Quintessence?",
-    hint = "Later: the Bank tab of the settings (the gear), or /qmb keys import",
+    hint = "Later: Other addons in the settings, or /qmb keys import",
     owner = bankWindow,
     buttons = {
         { text = "Import", action = function() addon.BindPad:Run() end },
@@ -348,7 +341,7 @@ Dialog:Register("QMB_IMPORT_BINDPAD", {
 Dialog:Register("QMB_IMPORT_MACROBANK", {
     title = "MacroBank",
     text = "MacroBank holds %s. Copy them into the Macro Bank?",
-    hint = "Later: the Bank tab of the settings (the gear), or /qmb import",
+    hint = "Later: Other addons in the settings, or /qmb import",
     owner = bankWindow,
     buttons = {
         { text = "Import", action = function() BankUI:ImportMacroBank() end },
@@ -356,17 +349,47 @@ Dialog:Register("QMB_IMPORT_MACROBANK", {
     },
 })
 
--- The loadout dialogs go above the settings popup when it is open.
-local function loadoutOwner()
-    return addon.BankSettings and addon.BankSettings:Owner() or bankWindow()
-end
+-- What an imported loadout brings besides its macros, asked at once. Above
+-- the import window, which keeps the text on Cancel.
+Dialog:Register("QMB_IMPORT_LOADOUT", {
+    title = function(data)
+        local extras = data.extras
+        return extras.bars and extras.keys and "Bars and keys" or extras.bars and "Action bars" or "Keys"
+    end,
+    text = "'%s' comes with more than its macros. Take with it:",
+    checks = function(data)
+        local checks = {}
+        if data.extras.bars then
+            checks[1] = { key = "bars", text = "Its action bars, the first time it is applied", on = true }
+        end
+        if data.extras.keys then
+            checks[#checks + 1] = { key = "keys", text = "Its key profile, each time it is applied", on = false }
+        end
+        return checks
+    end,
+    hint = function(data)
+        return data.extras.keys and "Left out, yours stay. A key profile replaces all your keys."
+            or "Left out, your bars stay as they are when you apply it."
+    end,
+    owner = function()
+        local textWindow = addon.UI.textWindow
+        return textWindow and textWindow.window.frame or bankWindow()
+    end,
+    buttons = {
+        { text = "Import", action = function(_, data)
+            BankUI:ImportText(data.text, { bars = not data.bars, keys = not data.keys })
+        end },
+        cancelButton(),
+    },
+    default = 1,
+})
 
 Dialog:Register("QMB_NEW_LOADOUT", {
     title = "New loadout",
     text = "A loadout of the categories the tabs were last loaded from. Name:",
     hasEditBox = true,
     maxLetters = 40,
-    owner = loadoutOwner,
+    owner = bankWindow,
     buttons = {
         { text = ACCEPT_TEXT, action = function(text) BankUI:NewLoadout(text) end },
         cancelButton(),
@@ -378,7 +401,7 @@ Dialog:Register("QMB_RENAME_LOADOUT", {
     text = "Rename loadout '%s':",
     hasEditBox = true,
     maxLetters = 40,
-    owner = loadoutOwner,
+    owner = bankWindow,
     editText = function(data)
         return data.name
     end,
@@ -390,7 +413,7 @@ Dialog:Register("QMB_RENAME_LOADOUT", {
                 local name, renameError = addon.Loadouts:Rename(data.name, text)
                 if name then
                     BankUI.loadout = name
-                    BankUI:RefreshLoadouts()
+                    addon.LoadoutsPage:Refresh()
                 else
                     BankUI:SetStatus(renameError, ERROR_COLOR)
                 end
@@ -400,10 +423,28 @@ Dialog:Register("QMB_RENAME_LOADOUT", {
     },
 })
 
+Dialog:Register("QMB_COPY_BARS", {
+    title = "Copy action bars",
+    text = "%s", -- the Loadouts page words it: whose, and what becomes of these
+    owner = bankWindow,
+    buttons = {
+        {
+            text = "Replace",
+            style = "red",
+            action = function(_, data)
+                local _, summary = addon.Loadouts:CopyBars(data.name, data.set)
+                addon:Print(summary)
+            end,
+        },
+        cancelButton(),
+    },
+    default = 2,
+})
+
 Dialog:Register("QMB_REVERT_BARS", {
     title = "Revert the bars",
-    text = "%s", -- the Action bars rows word it: the group and when it was saved
-    owner = loadoutOwner,
+    text = "%s", -- the Loadouts page words it: the spec and when it was saved
+    owner = bankWindow,
     buttons = {
         {
             text = "Revert",
@@ -420,8 +461,8 @@ Dialog:Register("QMB_REVERT_BARS", {
 
 Dialog:Register("QMB_DELETE_LOADOUT", {
     title = "Delete loadout",
-    text = "Delete loadout '%s'? Its categories and macros stay in the bank.",
-    owner = loadoutOwner,
+    text = "%s", -- the Loadouts page words it: what the characters keep for it goes too
+    owner = bankWindow,
     buttons = {
         {
             text = DELETE_TEXT,
@@ -440,7 +481,7 @@ Dialog:Register("QMB_LOADOUT_TALENT", {
     text = "Use '%s' when this talent has points:",
     hasEditBox = true,
     maxLetters = 40,
-    owner = loadoutOwner,
+    owner = bankWindow,
     buttons = {
         {
             text = ACCEPT_TEXT,
@@ -500,10 +541,10 @@ local function updateRim(cell)
     else
         cell.hover:Hide()
     end
-    if cell.index and cell.index == BankUI.selected then
-        cell.glow:Show()
+    if cell.index then
+        cell.ring:SetSelected(cell.index == BankUI.selected)
     else
-        cell.glow:Hide()
+        cell.ring:SetEmpty()
     end
 end
 
@@ -523,6 +564,9 @@ local function showTooltip(cell)
         tooltip:AddLine("In the bank: " .. placeName(record), unpack(Theme.colors.caption))
     end
     tooltip:AddLine("Drag it onto an action bar, or onto the other tab.", unpack(Theme.colors.dim))
+    if record then
+        tooltip:AddLine("Shift-right-click: its key binding.", unpack(Theme.colors.dim))
+    end
     tooltip:Show()
 end
 
@@ -541,7 +585,13 @@ local function Cell_OnReceiveDrag(cell)
     BankUI:DropMacro(index, cell.tab)
 end
 
-local function Cell_OnClick(cell)
+local function Cell_OnClick(cell, button)
+    if button == "RightButton" then
+        if cell.index and IsShiftKeyDown and IsShiftKeyDown() then
+            BankUI:BindSlot(cell.index)
+        end
+        return
+    end
     if GetCursorInfo and GetCursorInfo() == "macro" then
         Cell_OnReceiveDrag(cell)
     elseif cell.index then
@@ -573,20 +623,19 @@ local function createCell(parent)
     local cell = CreateFrame("Button", nil, parent)
     cell:SetWidth(CELL)
     cell:SetHeight(CELL)
-    cell:RegisterForClicks("LeftButtonUp")
+    cell:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     cell:RegisterForDrag("LeftButton")
     cell:SetScript("OnClick", Cell_OnClick)
     cell:SetScript("OnDragStart", Cell_OnDragStart)
     cell:SetScript("OnReceiveDrag", Cell_OnReceiveDrag)
     cell:SetScript("OnEnter", Cell_OnEnter)
     cell:SetScript("OnLeave", Cell_OnLeave)
-    Theme.CreatePanel(cell, "BORDER")
     local icon = cell:CreateTexture(nil, "ARTWORK")
     icon:SetPoint("TOPLEFT", cell, "TOPLEFT", SLOT_RIM, -SLOT_RIM)
     icon:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -SLOT_RIM, SLOT_RIM)
     cell.icon = icon
     -- The name's first letters along the icon's foot, as the game's macro
-    -- frame shows them; cut to the icon's width (fitName). One anchor, no
+    -- frame shows them, when the settings ask for them (slotNames); cut to the icon's width (fitName). One anchor, no
     -- width: a label held to a width is cut short with "..." by the client
     -- before its text reaches that width.
     local name = cell:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmallOutline")
@@ -602,19 +651,14 @@ local function createCell(parent)
     hover:SetBlendMode("ADD")
     hover:Hide()
     cell.hover = hover
-    local glow = cell:CreateTexture(nil, "OVERLAY")
-    glow:SetTexture(SELECTED_GLOW)
-    glow:SetBlendMode("ADD")
-    glow:SetAllPoints(cell)
-    glow:Hide()
-    cell.glow = glow
+    cell.ring = Theme.CreateSlotRing(cell)
     return cell
 end
 
---[[ Window ]]
+--[[ Page ]]
 
 -- Puts an AceGUI widget at a fixed place in `parent` (no layout engine:
--- the window has a fixed size).
+-- the page has a fixed size).
 local function place(widget, parent, x, y)
     local frame = widget.frame
     frame:SetParent(parent)
@@ -622,36 +666,6 @@ local function place(widget, parent, x, y)
     frame:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
     frame:Show()
     return widget
-end
-
--- The gear that opens the settings on their Bank tab: the theme's
--- "bank-gear" pieces once drawn (prompt: bank-gear-art.md), till then the
--- game's gear icon.
-local function Gear_OnEnter(button)
-    local tooltip = addon.Tooltip
-    tooltip:SetOwner(button, "ANCHOR_RIGHT")
-    tooltip:SetText("Bank settings", 1, 1, 1)
-    tooltip:Show()
-end
-
-local function createGear(parent)
-    local button
-    if pcall(Theme.Piece, "bank-gear") then
-        button = Theme.CreateIconButton(parent)
-        button:SetIcon("bank-gear")
-    else
-        button = CreateFrame("Button", nil, parent)
-        button:SetWidth(GEAR_SIZE)
-        button:SetHeight(GEAR_SIZE)
-        button:SetNormalTexture(GEAR_ICON)
-        button:SetHighlightTexture(GEAR_ICON, "ADD")
-    end
-    button:SetScript("OnClick", function()
-        addon.BankSettings:Open("bank")
-    end)
-    button:SetScript("OnEnter", Gear_OnEnter)
-    button:SetScript("OnLeave", function() addon.Tooltip:Hide() end)
-    return button
 end
 
 local function makeButton(text, width, onClick)
@@ -662,78 +676,108 @@ local function makeButton(text, width, onClick)
     return button
 end
 
-local function makeLine(parent, x, y, width)
-    local line = parent:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
+local function makeLine(parent, x, y, width, font)
+    local line = parent:CreateFontString(nil, "OVERLAY", font or "QuintessenceFontHighlight")
     line:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
     line:SetWidth(width)
     line:SetJustifyH("LEFT")
+    line:SetJustifyV("TOP")
     return line
 end
 
-function BankUI:Build()
-    if self.window then
-        return self.window
+-- Its frame on the window (UI:ShowPage), made on the first call; nil before
+-- PLAYER_LOGIN.
+function BankUI:BuildPage()
+    if self.page or not Macros.db then
+        return self.page
     end
-    local settings = Macros.db.settings
-    local window = AceGUI:Create("WMC-Window")
-    window:SetFrameStyle(STYLE)
-    window:SetTitle(addon.BANK_TITLE)
-    settings.window = settings.window or {}
-    window:SetStatusTable(settings.window)
-    window:SetCallback("OnClose", function(widget)
-        -- Its popups go with it, as Escape.
-        if Dialog:IsShown() and Dialog.owner == widget.frame then
-            Dialog:Cancel()
-        end
-        self:SaveOnClose()
-        Menu:Close()
-        addon.IconPicker:Cancel()
-        addon.BankSettings:Close()
-        addon.Tooltip:Hide()
-        widget:Hide()
-    end)
-    self.window = window
-    -- Escape closes it (no underscore: never a template's WMC_<name>).
-    _G.QMBWindow = window.frame
-    if UISpecialFrames then
-        table.insert(UISpecialFrames, "QMBWindow")
-    end
-    -- The guide docks beside it when opened from here (the book), and
-    -- follows when it is dragged.
-    addon.Guide:Attach("bank", window.frame)
-    if window.title and window.title.HookScript then
-        window.title:HookScript("OnMouseUp", function()
-            addon.Guide:MainMoved("bank")
-        end)
-    end
+    self.window = addon.UI.window
+    local page = addon.UI:CreatePage()
+    self.page = page
     -- The bank opens on this character's class;
     -- a section picked after stays until the next login or reload.
     local class = select(2, UnitClass("player"))
     if class and Bank.SectionName(class) ~= class then
         self.section = class
     end
+    self:BuildColumn(page)
+    self:BuildSlots(page)
+    self:BuildEditor(page)
+    self:Load(self:FirstSlot())
+    return page
+end
 
-    local content = window.content
-    local frameData, insets = Theme.FrameData(STYLE), Theme.CONTENT_INSETS[STYLE]
-    local contentWidth = frameData.width - insets.left - insets.right
-    local contentHeight = frameData.height - insets.top - insets.bottom
+-- The bank's column.
+function BankUI:BuildColumn(page)
+    Theme.CreateColumn(page, COLUMN_WIDTH)
+    local sectionDropdown = AceGUI:Create("WMC-Dropdown")
+    sectionDropdown:SetLabel("Bank section")
+    sectionDropdown:SetWidth(COLUMN_INNER)
+    local list = {}
+    for _, section in ipairs(Bank.SECTIONS) do
+        list[section] = sectionLabel(section)
+    end
+    sectionDropdown:SetList(list, Bank.SECTIONS)
+    sectionDropdown:SetValue(self.section)
+    sectionDropdown:SetCallback("OnValueChanged", function(_, _, value)
+        self:SetSection(value)
+    end)
+    place(sectionDropdown, page, COLUMN_X, SECTION_TOP)
+    self.sectionDropdown = sectionDropdown
 
-    -- The tabs side by side: each its slots in a panel, under a section
-    -- tab with its count; the one in use (where New makes a macro) lit.
-    local tabRise = Theme.SECTION_TAB_HEIGHT - 8
-    local gridTop = TOP + tabRise
-    local gridHeight = 2 * GRID_PAD + SLOT_ROWS * PITCH - CELL_GAP
+    local search = AceGUI:Create("WMC-EditBox")
+    search:SetLabel("Search")
+    search:SetWidth(COLUMN_INNER)
+    search:SetCallback("OnTextChanged", function(_, _, value)
+        self.filter = value or ""
+        self:RefreshBank()
+    end)
+    -- Names only, or names and the macro text (settings.searchInText).
+    self.searchModeButton = addon.SearchModeButton(
+        function() return Macros.db.settings.searchInText == true end,
+        function(on)
+            Macros.db.settings.searchInText = on or nil
+            self:RefreshBank()
+        end)
+    search:SetSearch(true)
+    search:SetSideButton(self.searchModeButton)
+    place(search, page, COLUMN_X, SEARCH_TOP)
+    self.searchBox = search
+
+    local scroll = AceGUI:Create("WMC-ScrollFrame")
+    scroll:SetFramed(true)
+    scroll:SetLayout("List")
+    scroll:SetWidth(COLUMN_INNER)
+    scroll:SetHeight(LIST_BOTTOM - LIST_TOP)
+    place(scroll, page, COLUMN_X, LIST_TOP)
+    self.bankScroll = scroll
+
+    self.loadButton = place(makeButton("Load", LOAD_WIDTH, function()
+        self:LoadSelected(IsShiftKeyDown and IsShiftKeyDown())
+    end), page, COLUMN_X, COLUMN_BUTTONS_TOP)
+    place(makeButton("New Category", NEW_CATEGORY_WIDTH, function()
+        Dialog:Show("QMB_NEW_CATEGORY")
+    end), page, COLUMN_X + LOAD_WIDTH + COLUMN_BUTTON_GAP, COLUMN_BUTTONS_TOP)
+    self.importButton = place(makeButton("Import", IMPORT_WIDTH, function() self:OpenImport() end), page,
+        COLUMN_X + COLUMN_INNER - IMPORT_WIDTH, COLUMN_BUTTONS_TOP)
+end
+
+-- The tabs side by side: each its slots in a panel, under a heading with its
+-- count; the one in use (where New makes a macro) lit. Under them what acts
+-- on them: New, Delete; next to them the drag hint.
+function BankUI:BuildSlots(page)
+    local gridHeight = 2 * GRID_PAD + (SLOT_ROWS - 1) * PITCH + CELL
     self.tabLabels = {}
     for _, tab in ipairs(Macros.TABS) do
         local columns = SLOT_COLUMNS[tab]
-        local gridWidth = 2 * GRID_PAD + columns * PITCH - CELL_GAP
-        local grid = CreateFrame("Frame", nil, content)
-        grid:SetPoint("TOPLEFT", content, "TOPLEFT", tab == "general" and 0 or GRID_WIDTH - gridWidth, -gridTop)
+        local gridWidth = 2 * GRID_PAD + (columns - 1) * PITCH + CELL
+        local grid = CreateFrame("Frame", nil, page)
+        grid:SetPoint("TOPLEFT", page, "TOPLEFT", LEFT + (tab == "general" and 0 or WIDTH - gridWidth), -GRID_TOP)
         grid:SetWidth(gridWidth)
         grid:SetHeight(gridHeight)
         Theme.CreatePanel(grid)
-        local label = Theme.CreateSectionTab(grid)
-        label:SetPoint("BOTTOMLEFT", grid, "TOPLEFT", 0, -8)
+        local label = Theme.CreateHeading(grid)
+        label:SetPoint("TOPLEFT", grid, "TOPLEFT", 0, Theme.HEADING_RISE + 4)
         label:EnableMouse(true)
         label:SetScript("OnMouseUp", function()
             self:ClickTab(tab)
@@ -750,208 +794,103 @@ function BankUI:Build()
         self.cells[tab] = cells
     end
 
-    -- From the slots down to the loadout (its dropdown, buttons, two
-    -- lines; it ends level with the bank's last button): the text box
-    -- takes whole lines, and what is left over is shared by the three gaps
-    -- between the blocks: the slots / New, Delete / the editor (the name
-    -- row, the bank line, the text box and its length line) / the loadout.
-    local loadoutTop = contentHeight - BOTTOM_CLEAR - (FIELD_HEIGHT + 4 + 2 * 14)
-    local boxExtra = tabRise + 18 -- the tab over the text box, its padding and edge
-    local editorExtra = NAME_ROW_HEIGHT + 4 + LINE_HEIGHT + 4 + boxExtra + 4 + LINE_HEIGHT
-    local free = loadoutTop - (gridTop + gridHeight) - BUTTON_HEIGHT - editorExtra
-    local lines = math.floor((free - 3 * GAP) / 14)
-    local blockGap = math.floor((free - lines * 14) / 3)
-
-    -- Under the slots, what acts on them: New, Delete; next to them the
-    -- drag hint.
-    local top = gridTop + gridHeight + blockGap
-    place(makeButton("New", EDITOR_BUTTON_WIDTH, function() self:New() end), content, 0, top)
-    local deleteButton = makeButton("Delete", EDITOR_BUTTON_WIDTH, function() self:DeleteSelected() end)
+    place(makeButton("New", BUTTON_WIDTH, function() self:New() end), page, LEFT, SLOT_BUTTONS_TOP)
+    local deleteButton = makeButton("Delete", BUTTON_WIDTH, function() self:DeleteSelected() end)
     deleteButton:SetStyle("red")
-    place(deleteButton, content, EDITOR_BUTTON_WIDTH + BUTTON_GAP, top)
+    place(deleteButton, page, LEFT + BUTTON_WIDTH + GAP, SLOT_BUTTONS_TOP)
     self.deleteButton = deleteButton
-    local hintLeft = 2 * (EDITOR_BUTTON_WIDTH + BUTTON_GAP) + GAP
-    local hint = makeLine(content, hintLeft, top + 5, GRID_WIDTH - hintLeft)
+    local hintLeft = 2 * (BUTTON_WIDTH + GAP) + 4
+    local hint = makeLine(page, LEFT + hintLeft, SLOT_BUTTONS_TOP + 6, WIDTH - hintLeft)
     hint:SetText(DIM_COLOR .. "Drag a macro onto an action bar.|r")
+end
 
-    -- The editor: the icon, the name, Save and Revert; the bank line; the
-    -- text, its tab naming the macro.
-    local width = LEFT_WIDTH
-    local lineWidth = width - addon.SECTION_RIGHT_INSET
-    top = top + BUTTON_HEIGHT + blockGap
-    local fieldTop = top + NAME_ROW_HEIGHT - BUTTON_HEIGHT -- the name field, under its label
+-- The editor: the heading naming the macro, with its place in the bank at the
+-- row's right end; the icon, the name, Save, Revert and Duplicate; the text;
+-- its length, and the status line at the right end.
+function BankUI:BuildEditor(page)
+    local heading = Theme.CreateHeading(page)
+    heading:SetPoint("TOPLEFT", page, "TOPLEFT", LEFT, -HEADING_TOP)
+    self.linkLine = makeLine(page, 0, 0, WIDTH)
+    self.linkLine:ClearAllPoints()
+    self.linkLine:SetPoint("TOPRIGHT", page, "TOPLEFT", LEFT + WIDTH,
+        -HEADING_TOP + Theme.LabelY(self.linkLine, Theme.HEADING_HEIGHT))
+    self.linkLine:SetJustifyH("RIGHT")
+    self.linkLine:SetHeight(LINE_HEIGHT) -- one line; a longer one is cut
+    -- (UpdateEditorState gives it "tab / name": the name, its tab after it)
+    self.heading = {
+        SetText = function(_, text)
+            self.heading.text = text
+            local tab, name = text:match("^(.-) / (.+)$")
+            heading:SetText(name or text, tab)
+            self.linkLine:SetWidth(math.max(1, WIDTH - math.ceil(heading:GetWidth() or 0) - 3 * GAP))
+        end,
+        GetText = function()
+            return self.heading.text
+        end,
+    }
+
     local icon = AceGUI:Create("WMC-Icon")
-    icon:SetImageSize(24, 24)
+    icon:SetImageSize(ICON_SIZE - 4, ICON_SIZE - 4)
+    icon:SetWidth(ICON_SIZE)
+    icon:SetHeight(ICON_SIZE)
     icon:SetCallback("OnClick", function() self:PickIcon() end)
-    place(icon, content, 0, fieldTop + (BUTTON_HEIGHT - ICON_SIZE) / 2)
+    place(icon, page, LEFT, ICON_TOP)
     self.iconWidget = icon
 
+    local nameLabel = AceGUI:Create("WMC-RowLabel")
+    nameLabel:SetText("Name")
+    place(nameLabel, page, LEFT + NAME_LABEL_X, FIELD_TOP)
     local nameBox = AceGUI:Create("WMC-EditBox")
-    nameBox:SetLabel("Name")
     nameBox:SetWidth(NAME_WIDTH)
     nameBox:SetMaxLetters(Macros.NAME_MAX)
     nameBox:SetCallback("OnTextChanged", function() self:EditorChanged() end)
+    -- Enter on a new macro goes on to its text; on a saved one, saves.
     nameBox:SetCallback("OnEnterPressed", function()
+        if not self.selected and not Bank:Get(self.bankId) then
+            self.textArea:SetFocus()
+            return
+        end
         nameBox:ClearFocus()
         self:Save()
     end)
-    local x = ICON_SIZE + ROW_GAP
-    place(nameBox, content, x, top)
+    place(nameBox, page, LEFT + NAME_X, FIELD_TOP)
     self.nameBox = nameBox
 
-    x = x + NAME_WIDTH + ROW_GAP
-    self.saveButton = place(makeButton("Save", EDITOR_BUTTON_WIDTH, function() self:Save() end), content, x, fieldTop)
-    x = x + EDITOR_BUTTON_WIDTH + BUTTON_GAP
-    self.revertButton = place(makeButton("Revert", EDITOR_BUTTON_WIDTH, function() self:Revert() end), content, x,
-        fieldTop)
-
-    top = top + NAME_ROW_HEIGHT + 4
-    self.linkLine = makeLine(content, 0, top, lineWidth)
-
-    -- The text box, its length line right under it ("19/255 is too far
-    -- from the text box").
-    local textTop = top + LINE_HEIGHT + 4
-    local counterTop = textTop + boxExtra + lines * 14 + 4
+    self.saveButton = place(makeButton("Save", BUTTON_WIDTH, function() self:Save() end), page, LEFT + SAVE_X, FIELD_TOP)
+    self.saveButton:SetStyle("gold")
+    self.revertButton = place(makeButton("Revert", BUTTON_WIDTH, function() self:Revert() end), page, LEFT + REVERT_X,
+        FIELD_TOP)
+    self.duplicateButton = place(makeButton("Duplicate", LAST_BUTTON_WIDTH, function() self:DuplicateSelected() end),
+        page, LEFT + DUPLICATE_X, FIELD_TOP)
 
     local textArea = AceGUI:Create("WMC-TextArea")
-    textArea:SetSectionTab("Macro text")
-    textArea:SetNumLines(lines)
-    textArea:SetWidth(width)
+    textArea:SetLabel("")
+    textArea:SetNumLines(TEXT_LINES)
+    textArea:SetWidth(WIDTH)
+    textArea:SetBarInside(true)
     textArea:SetCallback("OnTextChanged", function() self:EditorChanged() end)
     -- the compiler editor's colors (its tokenizer reads plain macro lines
     -- too: slash commands, conditions, #showtooltip)
     if addon.UI and addon.UI.HighlightSource then
         textArea:SetHighlighter(addon.UI.HighlightSource)
     end
-    place(textArea, content, 0, textTop)
+    place(textArea, page, LEFT, TEXT_TOP)
     self.textArea = textArea
     self:BuildEditorIcons(textArea)
-    -- (UpdateEditorState names the macro on the text box's tab)
-    self.heading = {
-        SetText = function(heading, text)
-            heading.text = text
-            textArea:SetSectionTab(text)
-        end,
-        GetText = function(heading)
-            return heading.text
-        end,
-    }
 
-    -- The length line, and at its right end the status line (next to the
-    -- editor, where its actions are), as wide as
-    -- the length leaves it (FitStatus).
-    self.counter = makeLine(content, 0, counterTop, lineWidth)
-    self.counterWidth = lineWidth
-    self.status = makeLine(content, 0, counterTop, lineWidth)
+    self.counter = makeLine(page, LEFT, COUNTER_TOP, WIDTH)
+    self.counterWidth = WIDTH
+    self.status = makeLine(page, 0, 0, WIDTH) -- as wide as the length leaves it (FitStatus)
     self.status:ClearAllPoints()
-    self.status:SetPoint("TOPRIGHT", content, "TOPLEFT", lineWidth, -counterTop)
+    self.status:SetPoint("TOPRIGHT", page, "TOPLEFT", LEFT + WIDTH, -COUNTER_TOP)
     self.status:SetJustifyH("RIGHT")
     self.status:SetHeight(LINE_HEIGHT) -- one line; a longer one is cut
-
-    -- The loadouts, along the bottom: labelled as the bank's dropdown.
-    local loadoutDropdown = AceGUI:Create("WMC-Dropdown")
-    loadoutDropdown:SetLabel("Loadout")
-    loadoutDropdown:SetWidth(LOADOUT_WIDTH)
-    loadoutDropdown:SetCallback("OnValueChanged", function(_, _, value)
-        self.loadout = value
-        self:RefreshLoadouts()
-    end)
-    place(loadoutDropdown, content, 0, loadoutTop)
-    self.loadoutDropdown = loadoutDropdown
-    local rowTop = loadoutTop + FIELD_HEIGHT - BUTTON_HEIGHT -- level with the field
-    x = LOADOUT_WIDTH + ROW_GAP
-    self.applyButton = place(makeButton("Apply", EDITOR_BUTTON_WIDTH, function() self:ApplyLoadout() end), content,
-        x, rowTop)
-    x = x + EDITOR_BUTTON_WIDTH + BUTTON_GAP
-    self.loadoutSettingsButton = place(makeButton("Settings", EDITOR_BUTTON_WIDTH, function()
-        addon.BankSettings:Open("loadout")
-    end), content, x, rowTop)
-    self.loadoutInfo = makeLine(content, 0, loadoutTop + FIELD_HEIGHT + 4, lineWidth)
-    self.loadoutInfo:SetJustifyV("TOP")
-
-    -- Right: the bank.
-    local right = contentWidth - RIGHT_WIDTH
-    local sectionDropdown = AceGUI:Create("WMC-Dropdown")
-    sectionDropdown:SetLabel("Bank section")
-    sectionDropdown:SetWidth(RIGHT_WIDTH - 2 * (GEAR_SIZE + BUTTON_GAP))
-    local list = {}
-    for _, section in ipairs(Bank.SECTIONS) do
-        list[section] = sectionLabel(section)
-    end
-    sectionDropdown:SetList(list, Bank.SECTIONS)
-    sectionDropdown:SetValue(self.section)
-    sectionDropdown:SetCallback("OnValueChanged", function(_, _, value)
-        self:SetSection(value)
-    end)
-    place(sectionDropdown, content, right, TOP)
-    self.sectionDropdown = sectionDropdown
-    -- The settings' Bank tab, by the field.
-    local gear = createGear(content)
-    local gearTop = -(TOP + FIELD_HEIGHT - BUTTON_HEIGHT + (BUTTON_HEIGHT - GEAR_SIZE) / 2)
-    gear:SetPoint("TOPLEFT", content, "TOPLEFT", right + RIGHT_WIDTH - 2 * GEAR_SIZE - BUTTON_GAP, gearTop)
-    self.gearButton = gear
-    -- Then the book: the guide, at its Macros part.
-    local book = Theme.CreateIconButton(content)
-    book:SetIcon("bank-book")
-    book:SetPoint("TOPLEFT", content, "TOPLEFT", right + RIGHT_WIDTH - GEAR_SIZE, gearTop)
-    book:SetScript("OnClick", function()
-        addon.Guide:ToggleFor("bank", "macros")
-    end)
-    book:SetScript("OnEnter", function(button)
-        addon.Tooltip:SetOwner(button, "ANCHOR_RIGHT")
-        addon.Tooltip:SetText("Arcanum", 1, 1, 1)
-        addon.Tooltip:AddLine("The in-game guide: how this window works.", nil, nil, nil, true)
-        addon.Tooltip:Show()
-    end)
-    book:SetScript("OnLeave", function() addon.Tooltip:Hide() end)
-    self.bookButton = book
-
-    local search = AceGUI:Create("WMC-EditBox")
-    search:SetLabel("Search")
-    search:SetWidth(RIGHT_WIDTH)
-    search:SetCallback("OnTextChanged", function(_, _, value)
-        self.filter = value or ""
-        self:RefreshBank()
-    end)
-    -- Names only, or names and the macro text (settings.searchInText).
-    self.searchModeButton = addon.SearchModeButton(
-        function() return Macros.db.settings.searchInText == true end,
-        function(on)
-            Macros.db.settings.searchInText = on or nil
-            self:RefreshBank()
-        end)
-    search:SetSideButton(self.searchModeButton)
-    place(search, content, right, TOP + FIELD_HEIGHT + 4)
-    self.searchBox = search
-
-    local bankButtonsTop = contentHeight - BOTTOM_CLEAR - BUTTON_HEIGHT
-    local listTop = TOP + 2 * FIELD_HEIGHT + 4 + ROW_GAP
-    local scroll = AceGUI:Create("WMC-ScrollFrame")
-    scroll:SetFramed(true)
-    scroll:SetLayout("List")
-    scroll:SetWidth(RIGHT_WIDTH)
-    scroll:SetHeight(bankButtonsTop - ROW_GAP - listTop)
-    place(scroll, content, right, listTop)
-    self.bankScroll = scroll
-
-    local bankHalf = math.floor((RIGHT_WIDTH - BUTTON_GAP) / 2)
-    self.loadButton = place(makeButton("Load", bankHalf, function()
-        self:LoadSelected(IsShiftKeyDown and IsShiftKeyDown())
-    end), content, right, bankButtonsTop)
-    place(makeButton("New category", bankHalf, function()
-        Dialog:Show("QMB_NEW_CATEGORY")
-    end), content, right + RIGHT_WIDTH - bankHalf, bankButtonsTop)
-
-    window:Hide()
-    self:Load(self:FirstSlot())
-    self:RefreshLoadouts()
-    return window
 end
 
 --[[ Showing ]]
 
 function BankUI:IsShown()
-    return self.window ~= nil and self.window.frame:IsShown()
+    return self.page ~= nil and addon.UI:IsPageShown("macros")
 end
 
 -- MacroBank's macros and categories, when its data is loaded.
@@ -978,14 +917,27 @@ local function macroBankCounts()
 end
 
 function BankUI:Show()
-    if not Macros.db then
-        return -- before PLAYER_LOGIN
+    if Macros.db then -- (nil before PLAYER_LOGIN)
+        addon.UI:OpenPage("macros")
     end
-    self:Build()
+end
+
+function BankUI:Hide()
     if self:IsShown() then
-        return
+        addon.UI:Toggle()
     end
-    self.window:Show()
+end
+
+function BankUI:Toggle()
+    if self:IsShown() then
+        self:Hide()
+    else
+        self:Show()
+    end
+end
+
+-- On screen (UI:PageShown).
+function BankUI:PageShown()
     self:MacrosChanged()
     self:RefreshBank()
     -- Offered once: MacroBank's store.
@@ -1000,15 +952,14 @@ function BankUI:Show()
     end
 end
 
-function BankUI:Hide()
-    if self:IsShown() then
-        self.window:Hide()
-    end
+function BankUI:PageHidden()
+    addon.Tooltip:Hide()
 end
 
 -- Closing saves the edits (Bank:SaveOnLeave). The window is already
 -- going: a failed save says so in chat, and the edits stay in the editor.
-function BankUI:SaveOnClose()
+function BankUI:WindowClosed()
+    self:PageHidden()
     if not (self:IsDirty() and Bank:SaveOnLeave()) then
         return
     end
@@ -1016,14 +967,6 @@ function BankUI:SaveOnClose()
     local saved, saveError = self:Save(true)
     if not saved then
         addon:Print("'" .. name .. "' was not saved: " .. tostring(saveError) .. " Its edits are still in the Macro Bank.")
-    end
-end
-
-function BankUI:Toggle()
-    if self:IsShown() then
-        self:Hide()
-    else
-        self:Show()
     end
 end
 
@@ -1042,8 +985,8 @@ function BankUI:Refresh()
         local list = Macros.List(tab)
         local used, max = Macros.Count(tab)
         local label = self.tabLabels[tab]
-        label:SetText(tabName(tab) .. "   " .. used .. " / " .. max)
-        label:SetAlpha(tab == self.tab and 1 or IDLE_TAB_ALPHA)
+        label:SetText(tabName(tab), COUNT_COLOR .. used .. " / " .. max .. "|r")
+        label:SetDull(tab ~= self.tab)
         for slot, cell in ipairs(self.cells[tab]) do
             local macro = list[slot]
             cell.index = macro and macro.index or nil
@@ -1054,10 +997,14 @@ function BankUI:Refresh()
                 if macro then
                     cell.icon:SetTexture(macro.icon or Macros.DEFAULT_ICON)
                     cell.icon:SetTexCoord(ICON_ZOOM, 1 - ICON_ZOOM, ICON_ZOOM, 1 - ICON_ZOOM)
-                    cell.icon:SetVertexColor(1, 1, 1, 1)
-                    fitName(cell.name, macro.name or "")
+                    cell.icon:Show()
+                    if Macros.db.settings.slotNames then
+                        fitName(cell.name, macro.name or "")
+                    else
+                        cell.name:SetText("")
+                    end
                 else
-                    cell.icon:SetTexture(EMPTY_SHADE, EMPTY_SHADE, EMPTY_SHADE, 1)
+                    cell.icon:Hide()
                     cell.name:SetText("")
                 end
                 updateRim(cell)
@@ -1179,7 +1126,13 @@ function BankUI:RefreshBank()
             end
             row:SetCallback("OnClick", function() self:ClickBank(id) end)
             row:SetCallback("OnIconClick", function() self:ClickBank(id) end)
-            row:SetCallback("OnRightClick", function() self:OpenMacroMenu(id) end)
+            row:SetCallback("OnRightClick", function()
+                if IsShiftKeyDown and IsShiftKeyDown() then
+                    self:BindBank(id)
+                else
+                    self:OpenMacroMenu(id)
+                end
+            end)
             -- Its key here at the row's end (Keys.lua).
             local key = addon.Keys:KeyFor("macro", id)
             row:SetKeyText(key and addon.Keys.ShortText(key))
@@ -1189,11 +1142,11 @@ function BankUI:RefreshBank()
             row.category = name
             inCategory = name and true or false
             row:SetRowIcon(false)
-            row:SetText((name or Bank.UNSORTED) .. "  " .. DIM_COLOR .. "(" .. entry.count .. ")|r")
+            row:SetText((name or Bank.UNSORTED) .. "  " .. Theme.COUNT_CODE .. "(" .. entry.count .. ")|r")
             if name then
-                row:SetTextColor(1, 0.82, 0)
+                row:SetTextColor(unpack(Theme.colors.category))
             else
-                row:SetTextColor(Theme.Shade(0.7))
+                row:SetTextColor(unpack(Theme.colors.categoryNone))
             end
             if name and not entry.forced then
                 local function toggle()
@@ -1210,6 +1163,8 @@ function BankUI:RefreshBank()
         scroll:AddChild(row)
         self.bankRows[#self.bankRows + 1] = row
     end
+    scroll:SetEmptyText(#self.bankRows == 0 and self.filter == ""
+        and "No macros in " .. Bank.SectionName(section) .. " yet." or nil)
     scroll:ResumeLayout()
     scroll:DoLayout()
     local reveal = self.revealing
@@ -1261,7 +1216,14 @@ end
 
 --[[ The editor ]]
 
+-- On the Loadouts and Settings pages, which act on the bank too, it is said
+-- there.
 function BankUI:SetStatus(text, color)
+    if addon.Settings:IsShown() then
+        addon.Settings:SetStatus(text, color)
+    elseif addon.LoadoutsPage:IsShown() then
+        addon.LoadoutsPage:SetStatus(text, color)
+    end
     if not self.status then
         return
     end
@@ -1279,7 +1241,8 @@ function BankUI:FitStatus()
 end
 
 function BankUI:IsDirty()
-    if not self.window then
+    -- Before its first fill there is nothing to save.
+    if not self.window or self.cleanName == nil then
         return false
     end
     return self.pendingIcon ~= nil or self.nameBox:GetText() ~= self.cleanName
@@ -1303,6 +1266,7 @@ function BankUI:UpdateEditorState()
     end
     self.saveButton:SetText((self.selected or record) and "Save" or "Create")
     self.revertButton:SetDisabled(not self:IsDirty())
+    self.duplicateButton:SetDisabled(not self.selected and not record)
     self.iconWidget:SetImage(self.pendingIcon or self.cleanIcon or Macros.DEFAULT_ICON, ICON_ZOOM, 1 - ICON_ZOOM,
         ICON_ZOOM, 1 - ICON_ZOOM)
 
@@ -1568,9 +1532,9 @@ end
 
 -- The tab-full popup's Choose a category: the shown section's.
 function BankUI:OfferBankCategories()
-    self:OpenCategoryPicker(nil, function(category)
+    Menu:Open(BankUI.CategoryItems(self.section, function(category)
         self:CreateInBank(self.section, category)
-    end)
+    end), nil, { owner = bankWindow() })
 end
 
 -- Save (a bank macro and its linked slots, or a slot) or Create (a new
@@ -1604,7 +1568,7 @@ function BankUI:Save(quiet)
         return false, saveError
     end
     -- A new one into the category its tab was filled from, when asked for
-    -- (the settings' Bank tab).
+    -- (the settings' Macro bank).
     local bankNote
     if creating and Bank:AutoSave() then
         self.busy = true
@@ -1671,7 +1635,7 @@ end
 -- A column of rail plates inside the text box, at its right: the chest
 -- (the slot's macro into a bank category), the Compiler's emblem (the
 -- macro as a template) and the rail's send (the saved macro to a player).
-local EDITOR_ICON_INSET = 6     -- from the box's top and right edges
+local EDITOR_ICON_INSET, EDITOR_ICON_TOP = 11, 9 -- from the box's right edge and its top
 local EDITOR_ICON_GAP = 5       -- as the Compiler's rail
 
 local function EditorIcon_OnEnter(button)
@@ -1689,18 +1653,17 @@ local function EditorIcon_OnLeave(button)
 end
 
 function BankUI:BuildEditorIcons(textArea)
-    local box = textArea.box
-    local y = -EDITOR_ICON_INSET
+    local holder = CreateFrame("Frame", nil, textArea.box)
+    local y = 0
     local widest = 0
     local function icon(piece, title, text, onClick)
-        local button = CreateFrame("Button", nil, box)
+        local button = CreateFrame("Button", nil, holder)
         local width, height = Theme.PieceSize(piece)
         button:SetWidth(width)
         button:SetHeight(height)
         Theme.SetRailPiece(button, piece)
         Theme.HideHoverWhileHeld(button)
-        button:SetFrameLevel(box:GetFrameLevel() + 5)
-        button:SetPoint("TOPRIGHT", box, "TOPRIGHT", -EDITOR_ICON_INSET, y)
+        button:SetPoint("TOPRIGHT", holder, "TOPRIGHT", 0, y)
         button.title, button.text = title, text
         button:SetScript("OnClick", function()
             if PlaySound then
@@ -1731,7 +1694,67 @@ function BankUI:BuildEditorIcons(textArea)
         "The saved macro to another player. They need Quintessence, and are asked first.", function()
             self:SendSelected()
         end)
-    textArea:SetRightReserve(widest + EDITOR_ICON_INSET)
+    holder:SetWidth(widest)
+    holder:SetHeight(-y - EDITOR_ICON_GAP)
+    textArea:SetOverlay(holder, EDITOR_ICON_INSET, widest, EDITOR_ICON_TOP)
+end
+
+--[[ Duplicate ]]
+
+-- A copy of the editor's macro as saved (unsaved edits: saved first),
+-- named "<name> 2" (Bank.NumberedName): a bank macro's in its category,
+-- in no slot; a slot's that isn't in the bank in its tab.
+function BankUI:DuplicateSelected()
+    if not self.selected and not Bank:Get(self.bankId) then
+        return
+    end
+    self:Guard(function()
+        if Bank:Get(self.bankId) then
+            self:DuplicateBank(self.bankId)
+        elseif self.selected then
+            self:DuplicateSlot(self.selected)
+        end
+    end)
+end
+
+function BankUI:DuplicateBank(id)
+    local record = Bank:Get(id)
+    if not record then
+        return
+    end
+    self.busy = true
+    local copy, addError = Bank:Add(record.section, record.category, Bank:FreeName(record.section, record.name),
+        record.icon, record.text)
+    self.busy = false
+    if not copy then
+        self:SetStatus(addError, ERROR_COLOR)
+        return
+    end
+    self:LoadBank(copy)
+    self:Reveal(copy)
+    local made = Bank:Get(copy)
+    self:SetStatus("Duplicated as '" .. made.name .. "' in " .. placeName(made) .. ". It is in no slot.", OK_COLOR)
+end
+
+function BankUI:DuplicateSlot(index)
+    local macro = Macros.Get(index)
+    if not macro then
+        return
+    end
+    local taken = {}
+    for _, other in ipairs(Macros.List(macro.tab)) do
+        taken[other.name:lower()] = true
+    end
+    local name = Bank.NumberedName(macro.name, taken)
+    self.busy = true
+    local copy, createError = Macros:Create(macro.tab, name, macro.icon, macro.text)
+    self.busy = false
+    if not copy then
+        self:SetStatus(createError, ERROR_COLOR)
+        return
+    end
+    self:Load(copy)
+    self:SetStatus("Duplicated as '" .. name .. "'.", OK_COLOR)
 end
 
 --[[ Key binding ]]
@@ -1739,12 +1762,33 @@ end
 -- The key prompt for the editor's macro; it has to be in the bank (keys
 -- run bank macros, Keys.lua).
 function BankUI:BindSelected()
-    local record = self.bankId and Bank:Get(self.bankId)
+    self:BindBank(self.bankId)
+end
+
+-- The key prompt for bank macro `id` (a Shift-right-click on its row).
+function BankUI:BindBank(id)
+    local record = id and Bank:Get(id)
     if not record then
         self:SetStatus("Bank the macro first: keys run bank macros.", NOTE_COLOR)
         return
     end
-    addon.KeyPrompt:Open("macro", self.bankId, record.name, self.window and self.window.frame)
+    addon.KeyPrompt:Open("macro", id, record.name, self.window and self.window.frame)
+end
+
+-- What the Bind selected key binds (Keys:BindSelected): kind, id, name;
+-- or nil, nil, nil and why not.
+function BankUI:KeyTarget()
+    local record = Bank:Get(self.bankId)
+    if not record then
+        return nil, nil, nil, self.selected and "bank the macro first: keys run bank macros."
+            or "select a macro first."
+    end
+    return "macro", self.bankId, record.name
+end
+
+-- A Shift-right-click on a slot: its bank macro's key prompt.
+function BankUI:BindSlot(index)
+    self:BindBank(Bank:LinkOf(Macros.Get(index)))
 end
 
 --[[ Send ]]
@@ -1858,12 +1902,11 @@ function BankUI:TemplateConfirmed(data, switch)
     self:SetStatus(note, OK_COLOR)
     -- Into the Compiler, on the new template.
     local UI = addon.UI
-    if UI and UI.Toggle and not (UI.window and UI.window.frame:IsShown()) then
-        UI:Toggle()
-    end
-    if UI and UI.Select then
-        UI:Select(data.scope, data.name)
-    end
+    UI:OpenPage("compiler", function()
+        UI:Guard(function()
+            UI:Select(data.scope, data.name)
+        end)
+    end)
 end
 
 function BankUI:PickIcon()
@@ -2038,7 +2081,7 @@ function BankUI:FillDone(tab, loaded, loadError, rescued, rescueSection, rescueC
 end
 
 -- A loadout was applied (Loadouts.lua), maybe by a spec swap: the
--- dropdown shows it; the editor follows the slots as on any change
+-- Loadouts page shows it; the editor follows the slots as on any change
 -- (MacrosChanged), so the shown tab and unsaved edits stay.
 function BankUI:LoadoutApplied(name, summary, failed)
     if not self.window then
@@ -2046,16 +2089,14 @@ function BankUI:LoadoutApplied(name, summary, failed)
     end
     self.loadout = name
     self:MacrosChanged()
-    self:RefreshLoadouts()
+    addon.LoadoutsPage:Refresh()
     self:SetStatus(summary, failed and ERROR_COLOR or OK_COLOR)
 end
 
 -- The loadouts or a character's choices changed.
 function BankUI:LoadoutsChanged()
-    self:RefreshLoadouts()
-    if addon.BankSettings then
-        addon.BankSettings:Refresh()
-    end
+    addon.LoadoutsPage:Refresh()
+    addon.Settings:Refresh()
 end
 
 function BankUI:SaveTabTo(category)
@@ -2094,22 +2135,14 @@ local function menuOptions()
     return { owner = bankWindow() }
 end
 
--- The shown section's categories, to pick one: choose(category or nil).
--- held(category or nil), optional: those it is true for get a check mark.
-function BankUI:OpenCategoryPicker(anchor, choose, held)
+-- A section's categories, to pick one: choose(category or nil).
+function BankUI.CategoryItems(section, choose)
     local items = {}
-    for _, name in ipairs(Bank:Categories(self.section)) do
+    for _, name in ipairs(Bank:Categories(section)) do
         items[#items + 1] = { text = name, func = function() choose(name) end }
     end
     items[#items + 1] = { text = DIM_COLOR .. Bank.UNSORTED .. "|r", func = function() choose(nil) end }
-    local options = menuOptions()
-    if held then
-        for _, item in ipairs(items) do
-            item.checked = held(item ~= items[#items] and item.text or nil) and true or nil
-        end
-        options.list = true
-    end
-    Menu:Open(items, anchor, options)
+    return items
 end
 
 -- "Bank" (by Save and Revert): where to; the categories that already hold
@@ -2119,11 +2152,15 @@ function BankUI:OpenSaveMenu(anchor)
     if not macro then
         return
     end
-    self:OpenCategoryPicker(anchor, function(category)
+    local items = BankUI.CategoryItems(self.section, function(category)
         self:SaveToBank(category)
-    end, function(category)
-        return Bank:HeldIn(macro, self.section, category)
     end)
+    for index, item in ipairs(items) do
+        item.checked = Bank:HeldIn(macro, self.section, index < #items and item.text or nil) and true or nil
+    end
+    local options = menuOptions()
+    options.list = true
+    Menu:Open(items, anchor, options)
 end
 
 function BankUI:OpenMacroMenu(id)
@@ -2137,15 +2174,21 @@ function BankUI:OpenMacroMenu(id)
             self:Guard(function() self:LoadInto(id, tab) end)
         end }
     end
-    items[#items + 1] = { text = "Move to...", func = function()
-        self:OpenCategoryPicker(nil, function(category)
+    items[#items + 1] = { text = "Move to", items = function()
+        return BankUI.CategoryItems(self.section, function(category)
             Bank:Move(id, self.section, category)
         end)
     end }
     items[#items + 1] = { text = "Key binding...", func = function()
-        addon.KeyPrompt:Open("macro", id, record.name, self.window and self.window.frame)
+        self:BindBank(id)
     end }
-    items[#items + 1] = { text = "Delete from the bank", func = function()
+    items[#items + 1] = { text = "Duplicate", func = function()
+        self:Guard(function() self:DuplicateBank(id) end)
+    end }
+    items[#items + 1] = { text = "Export...", func = function()
+        self:ExportMacro(id)
+    end }
+    items[#items + 1] = { text = "Delete from the bank", danger = true, func = function()
         Dialog:Show("QMB_DELETE_BANK_MACRO", record.name, { id = id })
     end }
     Menu:Open(items, nil, menuOptions())
@@ -2167,18 +2210,21 @@ function BankUI:OpenCategoryMenu(name)
     items[#items + 1] = { text = "Save the " .. tabName(self.tab) .. " tab's macros here", func = function()
         self:Guard(function() self:SaveTabTo(name) end)
     end }
+    items[#items + 1] = { text = "Export...", func = function()
+        self:ExportCategory(section, name)
+    end }
     if name then
-        items[#items + 1] = { text = "Move to section...", func = function()
-            self:OpenSectionMenu(section, name)
+        items[#items + 1] = { text = "Move to section", items = function()
+            return self:SectionItems(section, name)
         end }
         items[#items + 1] = { text = "Rename...", func = function()
             Dialog:Show("QMB_RENAME_CATEGORY", name, { section = section, name = name })
         end }
-        items[#items + 1] = { text = "Delete", func = function()
+        items[#items + 1] = { text = "Delete", danger = true, func = function()
             Dialog:Show("QMB_DELETE_CATEGORY", name, { section = section, name = name })
         end }
     else
-        items[#items + 1] = { text = "Delete its macros", func = function()
+        items[#items + 1] = { text = "Delete its macros", danger = true, func = function()
             local count = #Bank:UnsortedIds(section)
             Dialog:Show("QMB_DELETE_UNSORTED", count == 1 and "the 1 unsorted macro"
                 or ("the " .. count .. " unsorted macros"), { section = section })
@@ -2204,7 +2250,7 @@ end
 
 -- A category to another section (for the imported ones whose names don't
 -- say their class).
-function BankUI:OpenSectionMenu(section, name)
+function BankUI:SectionItems(section, name)
     local items = {}
     for _, target in ipairs(Bank.SECTIONS) do
         if target ~= section then
@@ -2218,20 +2264,11 @@ function BankUI:OpenSectionMenu(section, name)
             end }
         end
     end
-    Menu:Open(items, nil, menuOptions())
+    return items
 end
 
 --[[ Loadouts ]]
 
-local function placeList(places)
-    local names = {}
-    for _, where in ipairs(places or {}) do
-        names[#names + 1] = placeName(where)
-    end
-    return #names > 0 and table.concat(names, ", ") or (DIM_COLOR .. "left as it is|r")
-end
-
--- "SUBTLETY" -> "Subtlety".
 -- "SUBTLETY" -> "Subtlety", "BEAST_MASTERY" -> "Beast Mastery".
 local function specName(spec)
     return (spec:lower():gsub("_", " "):gsub("(%a)(%w*)", function(first, rest)
@@ -2239,106 +2276,8 @@ local function specName(spec)
     end))
 end
 
-local USE_NAMES = { login = "on login", primary = "primary talents", secondary = "secondary talents" }
-local USE_LABELS = { login = "on login", primary = "for primary talents", secondary = "for secondary talents" }
-
-local function useName(use)
-    if type(use) == "string" then
-        return USE_NAMES[use]
-    end
-    -- ("SPEC: Subtlety", "TALENT: Shadow Dance")
-    local parts = {}
-    if use.tree then
-        parts[#parts + 1] = "SPEC: " .. specName(use.tree)
-    end
-    if use.talent then
-        parts[#parts + 1] = "TALENT: " .. use.talent
-    end
-    return table.concat(parts, ", ")
-end
-
--- A loadout's rules together: "SPEC: Combat or Assassination and
--- TALENT: Blade Flurry".
-local function rulesName(rules)
-    local trees, talents, seen = {}, {}, {}
-    for _, rule in ipairs(rules) do
-        if rule.tree and not seen[rule.tree] then
-            seen[rule.tree] = true
-            trees[#trees + 1] = specName(rule.tree)
-        end
-        if rule.talent then
-            talents[#talents + 1] = "TALENT: " .. rule.talent
-        end
-    end
-    local parts = {}
-    if #trees > 0 then
-        parts[1] = "SPEC: " .. table.concat(trees, " or ")
-    end
-    for _, talent in ipairs(talents) do
-        parts[#parts + 1] = talent
-    end
-    return table.concat(parts, " and ")
-end
-
--- For the settings popup (Settings.lua).
-BankUI.SectionLabel, BankUI.PlaceName, BankUI.SpecName, BankUI.RuleName = sectionLabel, placeName, specName, useName
-
--- When other loadouts fit the talents too: the one applied here last wins.
-local function rivalsNote(name)
-    local rivals = addon.Loadouts:Rivals(name)
-    if #rivals == 0 then
-        return ""
-    end
-    return DIM_COLOR .. "  (" .. table.concat(rivals, ", ") .. (#rivals == 1 and " fits" or " fit")
-        .. " too: the one applied here last is used)|r"
-end
-
--- This character's set for it, in the active talent group.
-local function gearNote(name)
-    local set = addon.Loadouts:Gear(name)
-    return set and ("     " .. CAPTION_COLOR .. "Gear:|r " .. set) or ""
-end
-
-function BankUI:RefreshLoadouts()
-    if not self.loadoutDropdown then
-        return
-    end
-    local Loadouts = addon.Loadouts
-    local names = Loadouts:Names()
-    local current = Bank:Character().loadout
-    if not (self.loadout and Loadouts:Get(self.loadout)) then
-        self.loadout = current and Loadouts:Get(current) and current or names[1]
-    end
-    local list = {}
-    for _, name in ipairs(names) do
-        list[name] = name == current and (name .. "  " .. DIM_COLOR .. "(in use)|r") or name
-    end
-    self.loadoutDropdown:SetList(list, names)
-    self.loadoutDropdown:SetValue(self.loadout)
-    self.loadoutDropdown:SetDisabled(#names == 0)
-    self.applyButton:SetDisabled(not self.loadout)
-    local loadout = Loadouts:Get(self.loadout)
-    if not loadout then
-        self.loadoutDropdown:SetText(DIM_COLOR .. "No loadouts yet|r")
-        self.loadoutInfo:SetText(DIM_COLOR .. "Settings: a new loadout from what the tabs were last loaded from.|r")
-        return
-    end
-    local uses, rules = {}, {}
-    for _, use in ipairs(Loadouts:UsesOf(self.loadout)) do
-        if type(use) == "string" then
-            uses[#uses + 1] = useName(use)
-        else
-            rules[#rules + 1] = use
-        end
-    end
-    if #rules > 0 then
-        uses[#uses + 1] = rulesName(rules)
-    end
-    self.loadoutInfo:SetText(CAPTION_COLOR .. "General:|r " .. placeList(loadout.general) .. "     "
-        .. CAPTION_COLOR .. "Character:|r " .. placeList(loadout.character) .. "\n"
-        .. CAPTION_COLOR .. "When:|r " .. (#uses > 0 and table.concat(uses, ", ")
-            or (DIM_COLOR .. "by hand only|r")) .. gearNote(self.loadout) .. rivalsNote(self.loadout))
-end
+-- For the Loadouts page (LoadoutsPage.lua).
+BankUI.SectionLabel, BankUI.PlaceName, BankUI.SpecName = sectionLabel, placeName, specName
 
 function BankUI:ApplyLoadout()
     local name = self.loadout
@@ -2361,7 +2300,7 @@ function BankUI:NewLoadout(text)
         return
     end
     self.loadout = name
-    self:RefreshLoadouts()
+    addon.LoadoutsPage:Refresh()
     self:SetStatus("Created the loadout '" .. name .. "'.", OK_COLOR)
 end
 
@@ -2395,6 +2334,74 @@ function BankUI:ImportMacroBank()
         end
         self:SetStatus(text, OK_COLOR)
     end
+end
+
+--[[ Export / import (Exchange.lua) ]]
+
+local function showText(title, name, hint, text, onImport)
+    addon.UI:ShowTextWindow(title, name, hint, text, onImport, bankWindow())
+end
+
+function BankUI:ExportMacro(id)
+    local record = Bank:Get(id)
+    if record then
+        showText("Export", record.name, "Copy this text (Ctrl+C)",
+            addon.Exchange:ExportMacros({ id }))
+    end
+end
+
+function BankUI:ExportCategory(section, category)
+    if #Bank:CategoryIds(section, category) == 0 then
+        self:SetStatus("Nothing to export in this category.", NOTE_COLOR)
+        return
+    end
+    local title = category or Bank.UNSORTED
+    showText("Export", title, "Copy this text (Ctrl+C)", addon.Exchange:ExportCategory(section, category))
+end
+
+function BankUI:ExportLoadout(name)
+    local text, exportError = addon.Exchange:ExportLoadout(name)
+    if not text then
+        self:SetStatus(exportError, ERROR_COLOR)
+        return
+    end
+    showText("Export", name, "Copy this text (Ctrl+C): its macros, templates and bars", text)
+end
+
+-- forLoadout: opened for a loadout, and named so; it takes any export.
+function BankUI:OpenImport(forLoadout)
+    showText(forLoadout and "Import loadout" or "Import macros", nil, "Paste " .. (forLoadout and "a loadout's exported" or "exported")
+        .. " text (Ctrl+V), then press Import", "", function(text)
+        self:ImportText(text)
+    end)
+end
+
+function BankUI:ImportText(text, without)
+    local extras = not without and addon.Exchange.Extras(text)
+    if extras then
+        Dialog:Show("QMB_IMPORT_LOADOUT", extras.name, { text = text, extras = extras })
+        return
+    end
+    local report, importError = addon.Exchange:Import(text, without)
+    if not report then
+        addon:Print("Import failed: " .. importError)
+        self:SetStatus("Import failed: " .. importError, ERROR_COLOR)
+        return
+    end
+    addon.UI:HideTextWindow()
+    local summary = addon.Exchange.Summary(report)
+    addon:Print(summary)
+    if report.loadout and report.loadoutClass == select(2, UnitClass("player")) then
+        self.loadout = report.loadout
+        addon.LoadoutsPage:Refresh()
+    end
+    if self.window then
+        if report.section and report.section ~= self.section then
+            self:SetSection(report.section)
+        end
+        self:SetStatus(summary, #report.errors > 0 and NOTE_COLOR or OK_COLOR)
+    end
+    addon.Settings:Refresh()
 end
 
 --[[ /qmb ]]
@@ -2462,7 +2469,7 @@ function BankUI:LoadoutCommand(name)
             end
         end
         addon:Print(#names > 0 and ("Loadouts: " .. table.concat(names, ", ") .. ".")
-            or "No loadouts yet: make one in the Macro Bank (/qmb).")
+            or "No loadouts yet: make one on the window's Loadouts page.")
         return
     end
     for _, loadout in ipairs(Loadouts:Names()) do

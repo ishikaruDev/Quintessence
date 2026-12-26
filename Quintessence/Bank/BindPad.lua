@@ -1,10 +1,10 @@
 local addon = WMacroCompiler
 
 --[[-----------------------------------------------------------------------------
-BindPad import (addon.BindPad; keybinds-plan.md, phase 5): BindPad's keys
+BindPad import (addon.BindPad): BindPad's keys
 brought over once, while BindPad is enabled (its BindPadVars is only loaded
 then). Offered once per character when the bank window opens; again from
-the bank settings' Bank tab, or /qmb keys import.
+Other addons in the settings, or /qmb keys import.
 
 BindPad 2.x:
   BindPadVars[1..42]                 its General tab's slots, every
@@ -41,8 +41,12 @@ them.)
 
   BindPad:Available()  -> whether BindPadVars is loaded
   BindPad:Read()       -> the items (see read()), or nil and why
-  BindPad:Import()     -> a report: { macros, keys, kept, skipped, left },
-                          or nil and why
+  BindPad:Import()     -> a report: { macros, into = { [section] = count },
+                          keys, kept, skipped, left,
+                          already = { macros, keys, general } }, or nil
+                          and why; `already` counts what an earlier
+                          import brought (general: some of it from the
+                          General tab, which every character shares)
   BindPad:Run()        the import, said in the chat and the bank's status
   BindPad:Offer()      the once-per-character offer (BankUI:Show)
 -------------------------------------------------------------------------------]]
@@ -185,7 +189,12 @@ function BindPad:Import()
     end
     local Bank, Keys = addon.Bank, addon.Keys
     local class = playerClass()
-    local report = { macros = 0, keys = 0, kept = {}, skipped = {}, left = {} }
+    local report = { macros = 0, into = {}, keys = 0, kept = {}, skipped = {}, left = {},
+        already = { macros = 0, keys = 0, general = false } }
+    local function already(field, item)
+        report.already[field] = report.already[field] + 1
+        report.already.general = report.already.general or item.general
+    end
     for _, item in ipairs(items) do
         local slot = item.slot
         local levels = levelsOf(item, items.dual)
@@ -194,13 +203,16 @@ function BindPad:Import()
             local section = item.general and "GENERAL" or class
             local text = slot.macrotext:gsub("%s+$", "")
             id = bankMacro(section, nil, text)
-            if not id then
+            if id then
+                already("macros", item)
+            else
                 local name = Bank:FreeName(section, Bank.FitName(slot.name))
                 local icon = type(slot.texture) == "string" and slot.texture or nil
                 local added, addError = Bank:Add(section, nil, name, icon, text)
                 if added then
                     id = added
                     report.macros = report.macros + 1
+                    report.into[section] = (report.into[section] or 0) + 1
                 else
                     report.skipped[#report.skipped + 1] = slot.name .. ": " .. tostring(addError)
                 end
@@ -217,7 +229,9 @@ function BindPad:Import()
             for _, entry in ipairs(levels) do
                 local key = Keys.Normalize(entry.key)
                 local holder = key and (addon.db.keys[entry.level] or {})[key]
-                if holder and not (holder.kind == "macro" and holder.id == id) then
+                if holder and holder.kind == "macro" and holder.id == id then
+                    already("keys", item)
+                elseif holder then
                     report.kept[#report.kept + 1] = Keys.KeyText(key) .. " (" .. Keys.LevelName(entry.level)
                         .. ") stays on what Quintessence has there"
                 elseif key and not holder then
@@ -241,9 +255,24 @@ function BindPad:Run()
         addon:Print(why)
         return
     end
+    local places = {}
+    for _, section in ipairs({ "GENERAL", playerClass() }) do
+        if report.into[section] then
+            places[#places + 1] = report.into[section] .. " in " .. addon.Bank.SectionName(section)
+        end
+    end
     local summary = "From BindPad: " .. report.macros .. (report.macros == 1 and " macro" or " macros")
-        .. " into the bank, " .. report.keys .. (report.keys == 1 and " key." or " keys.")
+        .. " into the bank" .. (#places > 0 and (" (" .. table.concat(places, ", ") .. ")") or "") .. ", "
+        .. report.keys .. (report.keys == 1 and " key." or " keys.")
     addon:Print(summary)
+    local already = report.already
+    if already.macros + already.keys > 0 then
+        addon:Print("Already there from an earlier import: " .. already.macros
+            .. (already.macros == 1 and " macro, " or " macros, ") .. already.keys
+            .. (already.keys == 1 and " key." or " keys.")
+            .. (already.general and " BindPad's General tab is every character's: its macros are in the bank's "
+                .. "General, and its keys at the All level when the key bindings are the account's." or ""))
+    end
     if #report.kept > 0 then
         addon:Print("Kept: " .. table.concat(report.kept, "; ") .. ".")
     end

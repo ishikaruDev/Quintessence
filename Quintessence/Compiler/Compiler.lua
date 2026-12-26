@@ -280,6 +280,7 @@ Compiler.DEFAULT_RESETS = { combat = true }
 local watchNames = {
     CLASS = "CLASS",
     SPEC = "SPEC",
+    CAST = "CAST",
     INSTANCE = "INSTANCE",
     PLAYER_SPEC = "PLAYER_SPEC",
     NAME = "NAME",
@@ -288,6 +289,8 @@ local watchNames = {
     ZONE = "ZONE",
     REACTION = "REACTION",
     PLAYER_CD = "PLAYER_CD",
+    -- The player's spellbook (KNOWN="X", {A or B} and {A else B} lists -- §5.21).
+    KNOWN = "KNOWN",
     PARTY = "PARTY",
     DUEL = "DUEL",
     COMBAT = "COMBAT",
@@ -345,12 +348,14 @@ local fieldNames = {
     COMP = "COMP",
     REACTION = "REACTION",
     PLAYER_CD = "PLAYER_CD",
+    KNOWN = "KNOWN",
     PARTY1 = "PARTY1",
     PARTY2 = "PARTY2",
     PARTY3 = "PARTY3",
     PARTY4 = "PARTY4",
     DUEL = "DUEL",
     DUEL_SUCCUBUS = "DUEL_SUCCUBUS",
+    RIVAL = "RIVAL",
     PET = "PET",
     FLAG = "FLAG",
     -- Alias.
@@ -387,9 +392,9 @@ local unitAddresses = {
 -- DUELOPPONENT is absent from unitAddresses: there is no unit token for
 -- "the duel opponent" -- duel opponents are identified by name only, and
 -- the unit APIs don't accept a bare name. Each address family adds it on
--- its own terms: COMBAT and AURA borrow TARGET's
+-- its own terms: COMBAT and AURA (and CAST and SCHOOL) borrow TARGET's
 -- value while TARGET provably *is* the duel opponent
--- (State:RefreshDuelOpponent -- §5.7, §5.8).
+-- (State:RefreshDuelOpponent -- §5.7, §5.8, §5.11).
 local combatUnitAddresses = {
     TARGET = true,
     FOCUS = true,
@@ -417,6 +422,14 @@ local combatValues = {
     NO = true,
 }
 
+-- RIVAL's: where the duel opponent comes from (State's Rival section).
+local rivalValues = {
+    NO = true,
+    ARENA = true,
+    WORLD = true,
+    ANY = true,
+}
+
 -- Accepted PET values: the six warlock demon companions, plus YES/NO to
 -- test whether any pet at all is currently summoned, independent of type.
 -- Unlike REACTION/COMBAT, PET has no unit-existence ambiguity to speak of
@@ -432,6 +445,35 @@ local petValues = {
     VOIDWALKER = true,
     FELGUARD = true,
     INFERNAL = true,
+}
+
+-- Addresses accepted by CAST:<ADDRESS>. No SELF (no player-facing need,
+-- and WoW's own [casting]/[channeling] conditionals already cover the
+-- player). DUELOPPONENT borrows TARGET (see above). ARENAPETn is the arena
+-- opponent's pet (arenapetN). SUCCUBUS is the duel opponent's succubus,
+-- found by its learned name: the target or focus when it is that pet,
+-- otherwise the combat log (State:RefreshSuccubusCast). No allowNotClass
+-- either: CAST:COMP:NOT<CLASS> isn't a logical choice for CAST:<ADDRESS>;
+-- CAST:COMP:<CLASS>PET is read by parseCastAddress instead.
+local castUnitAddresses = {
+    TARGET = true,
+    FOCUS = true,
+    PARTY1 = true,
+    PARTY2 = true,
+    PARTY3 = true,
+    PARTY4 = true,
+    ARENA1 = true,
+    ARENA2 = true,
+    ARENA3 = true,
+    ARENA4 = true,
+    ARENA5 = true,
+    ARENAPET1 = true,
+    ARENAPET2 = true,
+    ARENAPET3 = true,
+    ARENAPET4 = true,
+    ARENAPET5 = true,
+    DUELOPPONENT = true,
+    SUCCUBUS = true,
 }
 
 -- Addresses accepted by AURA:<ADDRESS>: unitAddresses plus DUELOPPONENT.
@@ -526,6 +568,30 @@ end
 -- SELF is not a valid COMBAT address (see the comment on that table).
 local function parseCombatField(identifier)
     return parseAddressField("COMBAT", identifier, combatUnitAddresses, true)
+end
+
+-- Validates a CAST:/SCHOOL: field identifier. <PREFIX>:COMP:<CLASS>PET
+-- (the pets of that class's arena opponents) is canonicalized to
+-- "<PREFIX>:COMP:PET:<CLASS>", the way COMP:NOT<CLASS> is.
+local function parseCastAddress(prefix, identifier, addresses)
+    local petClass = identifier:match("^%u+:COMP:(%u+)PET$")
+    if petClass and classNames[petClass] then
+        return prefix .. ":COMP:PET:" .. petClass
+    end
+    return parseAddressField(prefix, identifier, addresses)
+end
+
+local function parseCastField(identifier)
+    return parseCastAddress("CAST", identifier, castUnitAddresses)
+end
+
+-- Addresses accepted by SCHOOL:<ADDRESS>. Same vocabulary as CAST:
+-- SCHOOL only ever means "the school of what this unit is currently
+-- casting," so it makes no sense on a unit CAST itself doesn't address.
+local schoolUnitAddresses = castUnitAddresses
+
+local function parseSchoolField(identifier)
+    return parseCastAddress("SCHOOL", identifier, schoolUnitAddresses)
 end
 
 -- Parses one #WATCH line, including the optional ASSUME=<CLASS> modifier
@@ -741,6 +807,8 @@ end
 local addressParsers = {
     AURA = parseAuraField,
     COMBAT = parseCombatField,
+    CAST = parseCastField,
+    SCHOOL = parseSchoolField,
 }
 
 local function resolveField(upper)
@@ -781,19 +849,25 @@ end
 -- Aura measures (§5.7.1): AURA:<ADDRESS>:"<AURA>".TIME <op> <amount> and
 -- .STACKS <op> <count>, on AURA:SELF and the group placeholders only. TIME
 -- amounts carry a unit (s, m or h); they are kept in seconds.
+-- Cast time left (§5.11.1): CAST:<ADDRESS>:"<SPELL>".TIME <op> <amount>,
+-- on every CAST address. Its amounts are s or ms, decimals allowed.
 local auraMeasures = { TIME = true, STACKS = true }
 local TIME_UNITS = { S = 1, M = 60, H = 3600 }
+local CAST_TIME_UNITS = { S = 1, MS = 0.001 }
 
 -- Called right after readFieldIdentifier returned `upper` (uppercased).
--- When the identifier opens an aura measure, reads the aura name (quoted,
--- or a bare last part: AURA:SELF:RENEW.TIME) and ".TIME"/".STACKS".
--- Returns nil for an ordinary condition, { field, placeholder, aura,
--- measure } for an aura measure, or false and a message when it is
+-- When the identifier opens an aura or cast measure, reads the aura or
+-- spell name (quoted, or a bare last part: AURA:SELF:RENEW.TIME) and
+-- ".TIME"/".STACKS". Returns nil for an ordinary condition, { field,
+-- placeholder, aura, measure } for an aura measure ({ field, spell,
+-- measure, cast = true } for a cast's), or false and a message when it is
 -- malformed.
 local function readAuraMeasure(scanner, upper)
-    if upper:sub(1, 5) ~= "AURA:" then
+    local kind = upper:match("^(%u+):")
+    if kind ~= "AURA" and kind ~= "CAST" then
         return nil
     end
+    local what = kind == "AURA" and "aura" or "spell"
     local address, aura
     local char = scanner:peek()
     if upper:sub(-1) == ":" and (char == '"' or char == "'") then
@@ -803,9 +877,10 @@ local function readAuraMeasure(scanner, upper)
         end
         address, aura = upper:sub(1, -2), string.upper(name)
     elseif char == "." then
-        address, aura = upper:match("^(AURA:.+):([^:]+)$")
+        address, aura = upper:match("^(" .. kind .. ":.+):([^:]+)$")
         if not address then
-            return false, "Name the aura before .TIME/.STACKS: " .. upper .. ":\"<AURA>\".TIME"
+            return false, "Name the " .. what .. " before ." .. (kind == "AURA" and "TIME/.STACKS" or "TIME") .. ": "
+                .. upper .. ":\"<" .. string.upper(what) .. ">\".TIME"
         end
     else
         return nil
@@ -816,6 +891,16 @@ local function readAuraMeasure(scanner, upper)
         measure = scanner.text:match("^[%a]+", scanner.pos)
         scanner.pos = scanner.pos + #(measure or "")
         measure = measure and string.upper(measure)
+    end
+    if kind == "CAST" then
+        if measure ~= "TIME" then
+            return false, "Expected .TIME after the spell name in " .. address
+        end
+        local field, addressError = resolveField(address)
+        if not field then
+            return false, addressError or ("Invalid CAST address: " .. address)
+        end
+        return { field = field, spell = aura, measure = measure, cast = true }
     end
     if not auraMeasures[measure] then
         return false, "Expected .TIME or .STACKS after the aura name in " .. address
@@ -831,10 +916,34 @@ local function readAuraMeasure(scanner, upper)
     return { field = field, placeholder = placeholder, aura = aura, measure = measure }
 end
 
+-- A cast's .TIME amount: a number with s or ms (3s, 1.5s, 500ms ->
+-- seconds). Returns the amount and its text as written, or nil and a
+-- message.
+local function readCastTimeAmount(scanner)
+    scanner:skipSpace()
+    local number, unit = scanner.text:match("^(%d+%.?%d*)([%a]*)", scanner.pos)
+    if not number then
+        return nil, "Expected a number for .TIME"
+    end
+    scanner.pos = scanner.pos + #number + #unit
+    if unit == "" then
+        return nil, "Add a unit to the .TIME amount: " .. number .. "s, or milliseconds (" .. number .. "ms)"
+    end
+    local factor = CAST_TIME_UNITS[string.upper(unit)]
+    if not factor then
+        return nil, "Unknown time unit \"" .. unit .. "\" for a cast (use s or ms)"
+    end
+    return tonumber(number) * factor, number .. string.lower(unit)
+end
+
 -- Reads a measure's amount: TIME takes a whole number with a unit (90s,
--- 15m, 1h -> seconds), STACKS a plain whole number. Returns the amount
--- and its text as written, or nil and a message.
-local function readMeasureAmount(scanner, measure)
+-- 15m, 1h -> seconds), STACKS a plain whole number; a cast's TIME is read
+-- by readCastTimeAmount. Returns the amount and its text as written, or
+-- nil and a message.
+local function readMeasureAmount(scanner, measure, cast)
+    if cast then
+        return readCastTimeAmount(scanner)
+    end
     scanner:skipSpace()
     local digits, unit = scanner.text:match("^(%d+)([%a]*)", scanner.pos)
     if not digits then
@@ -925,12 +1034,13 @@ local function readMeasureComparison(scanner, measure)
         return nil, "Expected <, <=, > or >= after ." .. measure.measure
     end
     scanner.pos = scanner.pos + #op
-    local amount, amountText = readMeasureAmount(scanner, measure.measure)
+    local amount, amountText = readMeasureAmount(scanner, measure.measure, measure.cast)
     if not amount then
         return nil, amountText
     end
     return {
         field = measure.field, placeholder = measure.placeholder, aura = measure.aura,
+        spell = measure.spell, cast = measure.cast,
         measure = measure.measure, op = op, amount = amount, amountText = amountText,
     }
 end
@@ -1012,6 +1122,13 @@ local function parseConditions(expression, declares)
                     end
                 end
             end
+            if canonical == "RIVAL" then
+                for _, accepted in ipairs(values) do
+                    if not rivalValues[accepted] then
+                        return nil, "Invalid RIVAL value: " .. accepted .. " (expected ARENA, WORLD, ANY or NO)"
+                    end
+                end
+            end
             if canonical == "FLAG" then
                 for _, accepted in ipairs(values) do
                     local _, flagError = Compiler.ValidFlagName(accepted)
@@ -1066,6 +1183,8 @@ local reservedDeclareNames = {
     NOT = true,
     DEFAULT = true,
     OFF = true, -- #MODE NAME OFF (§5.13)
+    NOTIFY = true,
+    CASTBAR = true,
 }
 
 -- Parses one `#DECLARE NAME=<condition expression>` line (§5.9). The body
@@ -1095,6 +1214,7 @@ local function addDeclare(parsed, text, lineNumber)
         return nil, "#DECLARE name cannot be a reserved word: " .. upperName
     end
     if fieldNames[upperName] or addressParsers[upperName] or upperName:match("^AURA:") or upperName:match("^COMBAT:")
+        or upperName:match("^CAST:") or upperName:match("^SCHOOL:")
         then
         return nil, "#DECLARE name conflicts with an existing state variable: " .. upperName
     end
@@ -1114,6 +1234,156 @@ local function addDeclare(parsed, text, lineNumber)
     return true
 end
 
+-- Colours and durations of the display lines (§5.18, §5.20).
+local DISPLAY_UNITS = { S = 1, MS = 0.001 }
+
+-- A colour: "#FFB86C" or "FFB86C". Returns the six digits or nil.
+local function displayColor(text)
+    return text:match("^#?(%x%x%x%x%x%x)$")
+end
+
+-- One DURATION or WAIT duration ("2s", "1.5s", "500ms"). Returns seconds or
+-- nil and a message.
+local function parseDisplayDuration(text, name)
+    if text == "" then
+        return nil, name .. "= needs a duration (e.g. " .. name .. "=2s)"
+    end
+    local amount, unit = text:match("^(%d+%.?%d*)(%a*)$")
+    if not amount then
+        return nil, "Invalid " .. name .. " duration: " .. text .. " (e.g. 2s, 500ms)"
+    end
+    if unit == "" then
+        return nil, "Add a unit to the " .. name .. " duration: " .. amount .. "s, or milliseconds (" .. amount .. "ms)"
+    end
+    local factor = DISPLAY_UNITS[string.upper(unit)]
+    if not factor then
+        return nil, "Unknown " .. name .. " duration unit \"" .. unit .. "\" (use s or ms)"
+    end
+    local seconds = tonumber(amount) * factor
+    if seconds <= 0 then
+        return nil, "The " .. name .. " duration must be more than zero."
+    end
+    return seconds
+end
+
+
+-- ---------------------------------------------------------------------------
+-- Notifications (§5.20): a notification template (kind "notify", set by the
+-- list it was made in) drives no button. Each #IF with a
+-- `#NOTIFY "text" [DURATION=3s] [WAIT=1s] [COLOR=RRGGBB]` line under it shows
+-- that text as an alert when the branch starts matching. DURATION left out
+-- is the settings' default (the runtime fills it in).
+-- ---------------------------------------------------------------------------
+local NOTIFY_USAGE = '#NOTIFY "text", optionally followed by DURATION=3s, WAIT=1s and COLOR=RRGGBB'
+local NOTIFY_SETTINGS = { DURATION = true, WAIT = true, COLOR = true }
+
+-- Parses what follows #NOTIFY. Returns { text, seconds (or nil), wait (or
+-- nil), color = "RRGGBB", r, g, b (0-1) } or nil and a message.
+local function parseNotify(text)
+    text = trim(text)
+    if text:sub(1, 1) ~= '"' then
+        return nil, "#NOTIFY needs a text in double quotes: " .. NOTIFY_USAGE
+    end
+    local close = text:find('"', 2, true)
+    if not close then
+        return nil, "#NOTIFY's text has no closing quote."
+    end
+    local message = text:sub(2, close - 1)
+    if trim(message) == "" then
+        return nil, "#NOTIFY's text is empty."
+    end
+    local rest = text:sub(close + 1)
+    if rest ~= "" and not rest:match("^%s") then
+        return nil, "Put a space after #NOTIFY's closing quote."
+    end
+    local notify = { text = message, color = "FFFFFF", r = 1, g = 1, b = 1 }
+    local seen = {}
+    for word in rest:gmatch("%S+") do
+        local key, value = word:match("^(%a+)=(.*)$")
+        key = key and string.upper(key)
+        if not (key and NOTIFY_SETTINGS[key]) then
+            return nil, "Unknown #NOTIFY setting: " .. word
+                .. " (expected DURATION=<duration>, WAIT=<duration> or COLOR=RRGGBB)"
+        end
+        if seen[key] then
+            return nil, "#NOTIFY has " .. key .. " twice."
+        end
+        seen[key] = true
+        if key == "COLOR" then
+            local hex = displayColor(value)
+            if not hex then
+                return nil, "Invalid #NOTIFY colour: " .. value .. " (expected RRGGBB, e.g. FFB86C)"
+            end
+            notify.color = string.upper(hex)
+            notify.r = tonumber(hex:sub(1, 2), 16) / 255
+            notify.g = tonumber(hex:sub(3, 4), 16) / 255
+            notify.b = tonumber(hex:sub(5, 6), 16) / 255
+        else
+            local seconds, durationError = parseDisplayDuration(value, key)
+            if not seconds then
+                return nil, durationError
+            end
+            if key == "DURATION" then
+                notify.seconds = seconds
+            else
+                notify.wait = seconds
+            end
+        end
+    end
+    return notify
+end
+
+-- `#CASTBAR [COLOR=RRGGBB] [NOICON]` under an #IF shows a cast bar for the
+-- unit whose cast made the branch match, in its class colour unless COLOR
+-- is given, with the spell's icon unless NOICON is.
+local CASTBAR_USAGE = "#CASTBAR, optionally followed by COLOR=RRGGBB and NOICON"
+
+-- Parses what follows #CASTBAR. Returns { color = "RRGGBB" or nil, r, g, b
+-- (0-1, with a color), noIcon } or nil and a message.
+local function parseCastbar(text)
+    local castbar = {}
+    local seen = {}
+    for word in trim(text):gmatch("%S+") do
+        local key, value = word:match("^(%a+)=(.*)$")
+        key = string.upper(key or word)
+        if seen[key] then
+            return nil, "#CASTBAR has " .. key .. " twice."
+        end
+        seen[key] = true
+        if key == "COLOR" and value then
+            local hex = displayColor(value)
+            if not hex then
+                return nil, "Invalid #CASTBAR colour: " .. value .. " (expected RRGGBB, e.g. FFB86C)"
+            end
+            castbar.color = string.upper(hex)
+            castbar.r = tonumber(hex:sub(1, 2), 16) / 255
+            castbar.g = tonumber(hex:sub(3, 4), 16) / 255
+            castbar.b = tonumber(hex:sub(5, 6), 16) / 255
+        elseif key == "NOICON" and not value then
+            castbar.noIcon = true
+        else
+            return nil, "Unknown #CASTBAR setting: " .. word .. " (expected " .. CASTBAR_USAGE .. ")"
+        end
+    end
+    return castbar
+end
+
+-- Whether a branch's conditions read a cast (CAST: or SCHOOL:, or a
+-- #DECLARE holding one): a #CASTBAR elsewhere has nothing to show.
+local function readsCast(groups)
+    for _, group in ipairs(groups) do
+        for _, condition in ipairs(group) do
+            local prefix = condition.field and condition.field:match("^(%u+):")
+            if not condition.negated and (prefix == "CAST" or prefix == "SCHOOL") then
+                return true
+            end
+            if condition.declaredGroups and readsCast(condition.declaredGroups) then
+                return true
+            end
+        end
+    end
+    return false
+end
 
 -- ---------------------------------------------------------------------------
 -- Nested #IF (§5.5.1): pure condition-grouping sugar, never a real
@@ -1179,6 +1449,8 @@ local function flattenIfNode(node, ancestorGroups, ancestorPriority, ancestorExp
             bodyLineNumbers = node.lineNumbers,
             line = node.lineNumber,
             mode = mode,
+            notify = node.notify,
+            castbar = node.castbar,
         })
     end
     for _, child in ipairs(node.children) do
@@ -1220,6 +1492,9 @@ local function parseModeHeader(directive)
     if expression == "" then
         return nil, "#MODE needs a condition (expected #MODE NAME CONDITION)."
     end
+    if string.upper(name) == Compiler.BASE_MUTES then
+        return nil, "#MODE cannot be named " .. Compiler.BASE_MUTES .. " (reserved: mutes use it for the base template)."
+    end
     return { name = string.upper(name), displayName = name, expression = expression, priority = priority }
 end
 
@@ -1260,11 +1535,11 @@ local function testsOnly(groups, fields)
 end
 
 -- A mode's tier: a live mode makes every mode of a lower tier yield.
--- Duel modes (only DUEL / DUEL_SUCCUBUS) lead, since a duel can sit inside
+-- Duel modes (only DUEL / DUEL_SUCCUBUS / RIVAL) lead, since a duel can sit inside
 -- an instance on some servers (Warmane's Ruby Sanctum duel area, §5.13);
 -- flag modes (only FLAG) yield to every other mode (§5.15).
 local MODE_TIER_FLAG, MODE_TIER_ORDINARY, MODE_TIER_DUEL = 0, 1, 2
-local DUEL_FIELDS = { DUEL = true, DUEL_SUCCUBUS = true }
+local DUEL_FIELDS = { DUEL = true, DUEL_SUCCUBUS = true, RIVAL = true }
 local FLAG_FIELDS = { FLAG = true }
 local function modeTier(groups)
     if testsOnly(groups, DUEL_FIELDS) then
@@ -1279,11 +1554,16 @@ local function isComment(directive)
     return directive:sub(1, 3) == "#--"
 end
 
-function Compiler.Parse(source)
+-- `kind` is "notify" for a notification template (§5.20), nil for a macro
+-- template.
+function Compiler.Parse(source, kind)
     if type(source) ~= "string" then
         return nil, "Template source must be text."
     end
+    local notify = kind == "notify"
+    local notifyWarnings = {}
     local parsed = {
+        kind = kind,
         source = source,
         watches = {},
         watchSet = {},
@@ -1345,7 +1625,7 @@ function Compiler.Parse(source)
                 addBodyLine(current, line, lineNumber)
             end
         elseif isModeHeader(directive) then
-            if not parsed.default then
+            if not parsed.default and not notify then
                 return nil, "Line " .. lineNumber .. ": #MODE must follow #DEFAULT."
             end
             local ok, closeError = closeRegion(lineNumber)
@@ -1389,6 +1669,14 @@ function Compiler.Parse(source)
             if not ok then
                 return nil, "Line " .. lineNumber .. ": " .. errorMessage
             end
+        elseif notify and phase == "metadata" and directive:match("^#COMPILE%s+") then
+            -- Nothing secure changes, so combat changes nothing either.
+            table.insert(notifyWarnings, { line = lineNumber, message = "Line " .. lineNumber
+                .. ": #COMPILE does nothing in a notification template (ignored)." })
+        elseif notify and (directive:match("^#SEQUENCE%s+") or directive == "#SEQUENCE") then
+            return nil, "Line " .. lineNumber .. ": a notification template has no macro to step through (#SEQUENCE)."
+        elseif notify and directive == "#DEFAULT" then
+            return nil, "Line " .. lineNumber .. ": a notification template has no #DEFAULT: nothing fires when nothing matches."
         elseif phase == "metadata" and directive:match("^#COMPILE%s+") then
             local policy = string.upper(trim(directive:sub(9)))
             if policy ~= "QUEUE" and policy ~= "IGNORE" then
@@ -1440,7 +1728,7 @@ function Compiler.Parse(source)
             current = parsed.default
             phase = "body"
         elseif directive:match("^#IF%s+") or directive:match("^#IF%[") then
-            if not parsed.default then
+            if not parsed.default and not notify then
                 return nil, "Line " .. lineNumber .. ": #IF must follow #DEFAULT."
             end
             -- Optional explicit priority: #IF[n] CONDITION. The priority only
@@ -1523,6 +1811,43 @@ function Compiler.Parse(source)
             end
             current = node
             phase = "body"
+        elseif directive == "#NOTIFY" or directive:match("^#NOTIFY%s")
+            or directive == "#CASTBAR" or directive:match("^#CASTBAR%s") then
+            -- #NOTIFY and #CASTBAR (§5.20), each at most once per #IF: the
+            -- first lines under it (#-- comments aside), or, for an #IF
+            -- with nested blocks, after all of them (as a macro parent's
+            -- own body). Only in a notification template.
+            local word = directive:match("^(#%u+)")
+            local field = word == "#NOTIFY" and "notify" or "castbar"
+            if not notify then
+                return nil, "Line " .. lineNumber .. ": " .. word .. " only goes in a notification template."
+            end
+            local node = current
+            local open = node and node.kind == "IF" and node == ifStack[#ifStack]
+            if open and node[field] then
+                return nil, "Line " .. lineNumber .. ": duplicate " .. word .. " for the #IF at line "
+                    .. node.lineNumber .. "."
+            end
+            local first = open and #node.lines == 0 and #node.children == 0
+            local trailing = open and #node.children > 0 and (not node.sawBody or node.displayTrailing)
+            if not (first or trailing) then
+                return nil, "Line " .. lineNumber .. ": " .. word
+                    .. " must come directly after its #IF line, or after its nested #IF blocks."
+            end
+            local display, displayError
+            if field == "notify" then
+                display, displayError = parseNotify(directive:sub(#word + 1))
+            else
+                display, displayError = parseCastbar(directive:sub(#word + 1))
+            end
+            if not display then
+                return nil, "Line " .. lineNumber .. ": " .. displayError
+            end
+            node[field] = display
+            node.displayTrailing = trailing or nil
+            -- The branch's body, for nesting: a flat list of #IF / #NOTIFY
+            -- pairs reads as separate branches, as with macro bodies.
+            node.sawBody = true
         elseif directive == "#ELSE" then
             return nil, "Line " .. lineNumber
                 .. ": #ELSE is not supported; nested #IF has no implicit fallback body (see spec §5.5.1)."
@@ -1532,6 +1857,8 @@ function Compiler.Parse(source)
             end
             table.remove(ifStack)
             current = ifStack[#ifStack] -- parent node, or nil if a root just closed
+        elseif notify and (directive:match("^#WATCH") or directive:match("^#COMPILE") or directive:match("^#DECLARE")) then
+            return nil, "Line " .. lineNumber .. ": metadata directives must appear before the first #IF or #MODE."
         elseif directive:match("^#WATCH") or directive:match("^#COMPILE") or directive:match("^#DECLARE")
             or directive:match("^#SEQUENCE") then
             return nil, "Line " .. lineNumber .. ": metadata directives must appear before #DEFAULT."
@@ -1540,6 +1867,15 @@ function Compiler.Parse(source)
                 .. " belongs in a body (after #DEFAULT, #MODE or #IF)."
         elseif phase == "metadata" and directive:sub(1, 1) == "#" then
             return nil, "Line " .. lineNumber .. ": unknown compiler directive."
+        elseif notify and current and blockHeader(directive) ~= nil then
+            return nil, "Line " .. lineNumber .. ": a notification template has no macro to step through ("
+                .. directive .. ")."
+        elseif notify and current then
+            return nil, "Line " .. lineNumber .. ": a notification template has no macro text: "
+                .. "only #NOTIFY and #CASTBAR lines go under an #IF."
+        elseif notify then
+            return nil, "Line " .. lineNumber .. ": text outside any #IF: "
+                .. "a notification template holds only #IF branches with #NOTIFY or #CASTBAR lines."
         elseif current then
             -- Body text is always legal to append here, whether current
             -- has children yet or not (§5.5.1): a block with zero
@@ -1562,7 +1898,7 @@ function Compiler.Parse(source)
             return nil, "Line " .. lineNumber .. ": content must follow #DEFAULT."
         end
     end
-    if not parsed.default then
+    if not parsed.default and not notify then
         return nil, "Template must contain #DEFAULT."
     end
     -- A single still-open root LEAF (zero children, whether or not it has
@@ -1575,7 +1911,9 @@ function Compiler.Parse(source)
     if not closed then
         return nil, closeError
     end
-    parsed.default.output = trimBody(parsed.default.lines)
+    if parsed.default then
+        parsed.default.output = trimBody(parsed.default.lines)
+    end
     for _, root in ipairs(parsed.ifRoots) do
         flattenIfNode(root, { {} }, nil, "", parsed.forms)
     end
@@ -1624,6 +1962,12 @@ function Compiler.Parse(source)
     end
     for _, holder in ipairs(holders) do
         local lines, numbers = holder.bodyLines or holder.lines, holder.bodyLineNumbers or holder.lineNumbers
+        for index, line in ipairs(lines or {}) do
+            if Compiler.HasMixedList(line) then
+                return nil, "Line " .. (numbers and numbers[index] or 0)
+                    .. ": a {list} uses either \"or\" (the first known) or \"else\" (the first off cooldown), not both."
+            end
+        end
         local sequence, stepError = splitSteps(lines, numbers)
         if sequence == false then
             return nil, stepError
@@ -1636,9 +1980,22 @@ function Compiler.Parse(source)
     end
     parsed.stepped = stepped
     parsed.resets = parsed.resets or Compiler.DEFAULT_RESETS
+    for _, form in ipairs(parsed.forms) do
+        if form.notify or form.castbar then
+            parsed.notifies = true
+        end
+        if form.castbar and not readsCast(form.groups) then
+            table.insert(notifyWarnings, { line = form.line, message = "Line " .. form.line
+                .. ": #CASTBAR shows a cast, and this #IF reads none (no CAST or SCHOOL condition): "
+                .. "its bar shows only while the unit it matched on happens to be casting." })
+        end
+    end
     -- Non-fatal warnings (typos in closed vocabularies, missing #WATCH
     -- lines). Never turns a valid template into an error.
     parsed.warnings = Compiler.Lint(parsed)
+    for _, warning in ipairs(notifyWarnings) do
+        table.insert(parsed.warnings, warning)
+    end
     return parsed
 end
 
@@ -1727,6 +2084,88 @@ local function combatCompConditionMatches(values, condition)
     return matched
 end
 
+-- The slots a CAST:/SCHOOL:COMP: field ranges over: ARENAn for each arena
+-- slot holding the class, or that slot's pet, ARENAPETn, for the
+-- COMP:PET:<CLASS> form (COMP:<CLASS>PET as written).
+-- CAST:<ADDRESS>=ANY (§5.11): casting or channeling anything.
+local ANY_CAST = "ANY"
+
+local function castCompAddresses(values, field)
+    local slot = "ARENA"
+    local wantedClass = field:match("^%u+:COMP:PET:(.+)$")
+    if wantedClass then
+        slot = "ARENAPET"
+    else
+        wantedClass = field:match("^%u+:COMP:(.+)$")
+    end
+    local addresses = {}
+    for index = 1, 5 do
+        if values["ARENA" .. index] == wantedClass then
+            table.insert(addresses, slot .. index)
+        end
+    end
+    return addresses
+end
+
+-- CAST:COMP:<CLASS> matches when any current arena opponent classified as
+-- that class is currently casting/channeling one of the listed spells --
+-- the CAST counterpart to AURA:COMP/COMBAT:COMP. Existential
+-- over the class's slots: with no opponent of the class in the match,
+-- there's no qualifying slot, so it simply never matches -- there's no
+-- separate "both YES and NO fail" trap here, since a cast condition
+-- isn't a YES/NO status pair.
+local function castCompConditionMatches(values, condition)
+    local matched = false
+    for _, address in ipairs(castCompAddresses(values, condition.field)) do
+        local casting = values["CAST:" .. address]
+        if casting then
+            for _, accepted in ipairs(condition.values) do
+                if casting == accepted or accepted == ANY_CAST then
+                    matched = true
+                    break
+                end
+            end
+        end
+        if matched then
+            break
+        end
+    end
+    if condition.negated then
+        return not matched
+    end
+    return matched
+end
+
+-- SCHOOL:COMP:<CLASS> matches when any current arena opponent classified
+-- as that class is currently casting a spell of one of the listed
+-- schools -- the SCHOOL counterpart to CAST:COMP:<CLASS>. Existential
+-- over the class's slots, same shape as CAST:COMP/AURA:COMP: no
+-- qualifying opponent in the match is a known, legitimate "no" rather
+-- than "unknown" -- matched simply stays false and negation applies
+-- normally, the same exception AURA:COMP already carries (§5.7).
+local function schoolCompConditionMatches(values, condition)
+    local matched = false
+    for _, address in ipairs(castCompAddresses(values, condition.field)) do
+        -- A school value is a set ({ FROST = true, FIRE = true } for
+        -- Frostfire Bolt); a plain string is still accepted.
+        local school = values["SCHOOL:" .. address]
+        if school then
+            for _, accepted in ipairs(condition.values) do
+                if (type(school) == "table" and school[accepted]) or school == accepted then
+                    matched = true
+                    break
+                end
+            end
+        end
+        if matched then
+            break
+        end
+    end
+    if condition.negated then
+        return not matched
+    end
+    return matched
+end
 
 -- Resolves the single arena slot addressed by <PREFIX>:COMP:NOT:<CLASS>:
 -- the lowest-numbered slot whose class is *known* and differs from
@@ -1951,6 +2390,27 @@ local function duelSuccubusConditionMatches(values, condition)
     return matched
 end
 
+-- RIVAL=ARENA/WORLD/NO tells a rival (the arena's last opponent, a marked
+-- player) from a real duel; ANY is either rival. Absent with no duel
+-- opponent at all, as DUEL_SUCCUBUS: never matches, negated or not.
+local function rivalConditionMatches(values, condition)
+    if values.DUEL_NAME == nil then
+        return false
+    end
+    local status = values.RIVAL or "NO"
+    local matched = false
+    for _, accepted in ipairs(condition.values) do
+        if accepted == status or (accepted == "ANY" and status ~= "NO") then
+            matched = true
+            break
+        end
+    end
+    if condition.negated then
+        return not matched
+    end
+    return matched
+end
+
 -- conditionMatches, groupMatches, and anyGroupMatches are mutually
 -- recursive: a #DECLARE reference (VAR:<NAME>) evaluates its own stored
 -- groups via anyGroupMatches, which walks groups via groupMatches, which
@@ -1999,8 +2459,47 @@ end
 -- unknown: never a match, negated or not. A present aura with no stacks
 -- counts as 1. Preview-As values (values._AURAPREVIEW, keyed
 -- "<FIELD>:<AURA>") replace the live measure.
+-- CAST:<ADDRESS>:"<SPELL>".TIME (§5.11.1): the time left on the addressed
+-- unit's cast or channel of that spell (ANY: of whatever it casts) (values["CASTEND:<ADDRESS>"], in
+-- GetTime seconds). Not casting it is unknown: never a match, negated or
+-- not. CAST:COMP:<CLASS> (and <CLASS>PET) is existential over the class's
+-- arena slots: it matches when any slot casting the spell satisfies the
+-- comparison.
+local function castMeasureMatches(values, condition)
+    local addresses
+    if condition.field:sub(1, 10) == "CAST:COMP:" then
+        addresses = castCompAddresses(values, condition.field)
+    else
+        addresses = { condition.field:sub(6) }
+    end
+    local known, matched = false, false
+    local amount, op = condition.amount, condition.op
+    for _, address in ipairs(addresses) do
+        local ends = values["CASTEND:" .. address]
+        local casting = values["CAST:" .. address]
+        if casting and ends and (casting == condition.spell or condition.spell == ANY_CAST) then
+            known = true
+            local left = ends - (values._NOW or 0)
+            if (op == "<" and left < amount) or (op == "<=" and left <= amount)
+                or (op == ">" and left > amount) or (op == ">=" and left >= amount) then
+                matched = true
+                break
+            end
+        end
+    end
+    if not known then
+        return false
+    end
+    if condition.negated then
+        return not matched
+    end
+    return matched
+end
 
 local function measureConditionMatches(values, condition)
+    if condition.cast then
+        return castMeasureMatches(values, condition)
+    end
     local preview = values._AURAPREVIEW and values._AURAPREVIEW[condition.field .. ":" .. condition.aura]
     local measured = preview and preview[condition.measure]
     if measured == nil then
@@ -2054,6 +2553,12 @@ conditionMatches = function(values, condition)
     if condition.field:sub(1, 12) == "COMBAT:COMP:" then
         return combatCompConditionMatches(values, condition)
     end
+    if condition.field:sub(1, 10) == "CAST:COMP:" then
+        return castCompConditionMatches(values, condition)
+    end
+    if condition.field:sub(1, 12) == "SCHOOL:COMP:" then
+        return schoolCompConditionMatches(values, condition)
+    end
     if condition.field:sub(1, 4) == "VAR:" then
         -- A #DECLARE reference (§5.9) is always a definite boolean: its own
         -- conditions already resolve any unknown state to false internally,
@@ -2073,6 +2578,9 @@ conditionMatches = function(values, condition)
     end
     if condition.field == "DUEL_SUCCUBUS" then
         return duelSuccubusConditionMatches(values, condition)
+    end
+    if condition.field == "RIVAL" then
+        return rivalConditionMatches(values, condition)
     end
     local value
     if condition.placeholder then
@@ -2099,8 +2607,9 @@ conditionMatches = function(values, condition)
         end
     else
         value = string.upper(tostring(value))
+        local cast = condition.field:sub(1, 5) == "CAST:"
         for _, accepted in ipairs(condition.values) do
-            if value == accepted then
+            if value == accepted or (cast and accepted == ANY_CAST) then
                 matched = true
                 break
             end
@@ -2370,7 +2879,126 @@ resolvePlaceholderUnit = function(values, placeholder)
     return resolveClassPlaceholder(source, what, false, false, ordinal, true)
 end
 
+-- Spell lists (§5.21): in a slash-command line, {A or B or C} becomes the
+-- first spell of the list in the player's spellbook (values.KNOWN, keyed by
+-- uppercased name; a "(Rank n)" suffix is ignored for the lookup), and
+-- {A else B else C} its first spell or item that can be used: known (an
+-- item: seen in the bags or gear, values._ITEMS) and not on cooldown
+-- (values.PLAYER_CD). Either becomes the last one when none is. Braces
+-- without " or " / " else " ({skull}) are left as written.
+-- Compiler.SpellList splits one: the names and "OR" or "ELSE"; or nil, with
+-- "MIXED" when it holds both words.
+function Compiler.SpellList(inner)
+    local spaced = string.upper(inner or "")
+    local hasOr, hasElse = spaced:find("%sOR%s"), spaced:find("%sELSE%s")
+    if hasOr and hasElse then
+        return nil, "MIXED"
+    end
+    local separator = hasElse and "[Ee][Ll][Ss][Ee]" or "[Oo][Rr]"
+    local names = {}
+    for name in ((inner or "") .. (hasElse and " else " or " or ")):gmatch("(.-)%s+" .. separator .. "%s+") do
+        name = trim(name)
+        if name == "" then
+            return nil
+        end
+        table.insert(names, name)
+    end
+    if #names < 2 then
+        return nil
+    end
+    return names, hasElse and "ELSE" or "OR"
+end
+
+-- A list's name as the state's sets key it: uppercased, without its rank.
+local function listKey(name)
+    return string.upper(trim((name:gsub("%(.-%)%s*$", ""))))
+end
+
+-- The kinds of spell list a body line holds: whether it has any (it needs
+-- #WATCH KNOWN), and whether one is an {A else B} (#WATCH PLAYER_CD too).
+-- `visit`, when given, is called with each list's names and kind.
+local function spellListKinds(line, visit)
+    local any, cooldown = false, false
+    if not line:find("{", 1, true) or not line:find("^%s*/") then
+        return any, cooldown
+    end
+    for inner in line:gmatch("{([^{}]*)}") do
+        local names, kind = Compiler.SpellList(inner)
+        if names then
+            any = true
+            cooldown = cooldown or kind == "ELSE"
+        end
+        if visit and kind then
+            visit(names, kind)
+        end
+    end
+    return any, cooldown
+end
+
+-- Whether a body line holds a list with both "or" and "else" (a parse error).
+function Compiler.HasMixedList(line)
+    local mixed = false
+    spellListKinds(line, function(_, kind)
+        mixed = mixed or kind == "MIXED"
+    end)
+    return mixed
+end
+
+-- The spells and items a parsed template's {A else B} lists name, as a set
+-- of uppercased names: their cooldowns are tracked like the ones of its
+-- PLAYER_CD conditions.
+function Compiler.ListCooldowns(parsed)
+    local wanted = {}
+    local function visit(names, kind)
+        if kind == "ELSE" then
+            for _, name in ipairs(names) do
+                wanted[listKey(name)] = true
+            end
+        end
+    end
+    local function scan(holder)
+        for _, line in ipairs(holder and (holder.bodyLines or holder.lines) or {}) do
+            spellListKinds(line, visit)
+        end
+    end
+    scan(parsed.default)
+    for _, form in ipairs(parsed.forms or {}) do
+        scan(form)
+    end
+    return wanted
+end
+
+local function resolveSpellLists(output, values)
+    if not output:find("{", 1, true) then
+        return output
+    end
+    local known, items, cooldowns = values.KNOWN or {}, values._ITEMS or {}, values.PLAYER_CD or {}
+    return (output:gsub("[^\n]+", function(line)
+        if not line:find("^%s*/") then
+            return nil
+        end
+        return (line:gsub("{([^{}]*)}", function(inner)
+            local names, kind = Compiler.SpellList(inner)
+            if not names then
+                return nil
+            end
+            for _, name in ipairs(names) do
+                local key = listKey(name)
+                if kind == "ELSE" then
+                    if (known[key] or items[key]) and not cooldowns[key] then
+                        return name
+                    end
+                elseif known[key] then
+                    return name
+                end
+            end
+            return names[#names]
+        end))
+    end))
+end
+
 local function substitutePlaceholders(output, values)
+    output = resolveSpellLists(output, values._RAW or values)
     if not output:find("@", 1, true) and not output:find("%u") then
         return output
     end
@@ -2392,7 +3020,8 @@ local function substitutePlaceholders(output, values)
         if what == "SUCCUBUS" then
             resolved = source.DUEL_SUCCUBUS
         elseif what == "DUELOPPONENT" then
-            resolved = source.DUEL_NAME
+            -- an arena rival is its unit (arenaN), anyone else a name
+            resolved = source.DUEL_UNIT or source.DUEL_NAME
         elseif kind == "ROLE" then
             local member = nthGroupMember(source, ordinal, function(candidate)
                 return candidate[what] and candidate.online ~= false
@@ -2423,25 +3052,36 @@ end
 -- base-template form (§5.13): a mode is a state the author opted into for
 -- that game state, so its own body must not tie with every one-condition
 -- base #IF. Two mode forms (or two base forms) still tie.
-local function selectForm(parsed, values)
-    local selected, selectedSpecificity, selectedPriority, selectedRank, tied
-    local specificities, yieldedTo = {}, {}
-    -- A live mode suppresses every form of a lower-tier mode: a live duel
-    -- mode every other mode's, a live ordinary mode the flag modes' (§5.13,
-    -- §5.15). The first live mode of each tier, in source order, is named.
+-- A live mode suppresses every form of a lower-tier mode: a live duel
+-- mode every other mode's, a live ordinary mode the flag modes' (§5.13,
+-- §5.15). The first live mode of each tier, in source order, is named.
+local function liveModes(parsed, values)
     local liveByTier = {}
     for _, mode in ipairs(parsed.modes or {}) do
         if not mode.off and not liveByTier[mode.tier] and anyGroupMatches(values, mode.groups) then
             liveByTier[mode.tier] = mode.name
         end
     end
-    for index, form in ipairs(parsed.forms) do
-        local leader
-        if form.tier then
-            for tier = MODE_TIER_DUEL, form.tier + 1, -1 do
-                leader = leader or liveByTier[tier]
-            end
+    return liveByTier
+end
+
+-- The live mode a form steps aside for, or nil.
+local function yieldsTo(form, liveByTier)
+    local leader
+    if form.tier then
+        for tier = MODE_TIER_DUEL, form.tier + 1, -1 do
+            leader = leader or liveByTier[tier]
         end
+    end
+    return leader
+end
+
+local function selectForm(parsed, values)
+    local selected, selectedSpecificity, selectedPriority, selectedRank, tied
+    local specificities, yieldedTo = {}, {}
+    local liveByTier = liveModes(parsed, values)
+    for index, form in ipairs(parsed.forms) do
+        local leader = yieldsTo(form, liveByTier)
         yieldedTo[index] = leader
         local specificity
         if not leader then
@@ -2470,7 +3110,8 @@ end
 
 -- ---------------------------------------------------------------------------
 -- Mutes (§5.16): the player switches off macro lines in a mode's branches,
--- per mode name, e.g. "Global Thermal Sapper Charge" in DUEL. Applied to a
+-- per mode name, e.g. "Global Thermal Sapper Charge" in DUEL, or in the base
+-- template's (#DEFAULT and its #IFs) under BASE. Applied to a
 -- parse once (when a template is built, and again when the mutes change) by
 -- rewriting each affected form's stored output, so Compile never sees them
 -- and costs exactly what it did before.
@@ -2531,7 +3172,17 @@ local function muteMatches(line, key)
     if key.command and key.command ~= command then
         return false
     end
-    return argument == key.argument
+    if argument == key.argument then
+        return true
+    end
+    -- A spell list (§5.21) matches any of its spells.
+    local names = Compiler.SpellList(argument:match("^{([^{}]*)}$"))
+    for _, name in ipairs(names or {}) do
+        if name == key.argument then
+            return true
+        end
+    end
+    return false
 end
 Compiler.MuteMatches = function(line, text)
     local key = Compiler.MuteKey(text)
@@ -2577,7 +3228,8 @@ end
 -- applies them per block: the never-empty rule holds per step, while #PRE
 -- and #POST may be muted empty. Muted forms get
 -- form.mutedLines = { [source line] = true }. Base-template forms and
--- #DEFAULT are never touched. stats (optional) collects per entry:
+-- #DEFAULT are muted under Compiler.BASE_MUTES. stats (optional) collects
+-- per entry:
 -- stats[MODE][index] = { lines = muted lines, skipped = branches skipped }.
 -- Returns true when any form's output changed.
 
@@ -2585,7 +3237,7 @@ end
 -- each block of a stepped one. keep = must keep a macro line.
 local function muteSegments(form)
     if not form.sequence then
-        return { { lines = form.bodyLines, numbers = form.bodyLineNumbers, keep = true } }
+        return { { lines = form.bodyLines or form.lines, numbers = form.bodyLineNumbers or form.lineNumbers, keep = true } }
     end
     local sequence, segments = form.sequence, {}
     local function add(block, keep, slot, index)
@@ -2610,12 +3262,20 @@ local function outputSignature(form)
     return form.blocks and blocksKey(form.blocks) or form.output
 end
 
+-- The mute name of the base template (#DEFAULT and the #IFs before the first
+-- #MODE); reserved as a #MODE name.
+Compiler.BASE_MUTES = "BASE"
+
 function Compiler.ApplyMutes(parsed, mutes, stats)
     if not parsed or not (parsed.muted or (mutes and next(mutes))) then
         return false
     end
     local changed, anyMuted = false, false
-    for _, form in ipairs(parsed.forms) do
+    local holders = { unpack(parsed.forms) }
+    if parsed.default then
+        table.insert(holders, 1, parsed.default)
+    end
+    for _, form in ipairs(holders) do
         local before = outputSignature(form)
         form.baseOutput = form.baseOutput or form.output
         form.output = form.baseOutput
@@ -2623,8 +3283,9 @@ function Compiler.ApplyMutes(parsed, mutes, stats)
             form.blocks = sequenceTexts(form.sequence)
         end
         form.mutedLines, form.muteSkipped = nil, nil
-        local entries = form.mode and mutes and mutes[form.mode]
-        if entries and #entries > 0 and form.bodyLines then
+        local mode = form.mode or Compiler.BASE_MUTES
+        local entries = mutes and mutes[mode]
+        if entries and #entries > 0 and (form.bodyLines or form.lines) then
             local segments = muteSegments(form)
             for _, segment in ipairs(segments) do
                 segment.muted, segment.alive = {}, 0
@@ -2660,9 +3321,9 @@ function Compiler.ApplyMutes(parsed, mutes, stats)
                 if matched then
                     local stat
                     if stats then
-                        stats[form.mode] = stats[form.mode] or {}
-                        stat = stats[form.mode][index] or { lines = 0, skipped = 0 }
-                        stats[form.mode][index] = stat
+                        stats[mode] = stats[mode] or {}
+                        stat = stats[mode][index] or { lines = 0, skipped = 0 }
+                        stats[mode][index] = stat
                     end
                     if stat then
                         stat.lines = stat.lines + mutedCount
@@ -2754,6 +3415,153 @@ function Compiler.Compile(parsed, values, defaultOnly)
 end
 
 
+-- ---------------------------------------------------------------------------
+-- Notification matches (§5.20): every #NOTIFY branch that matches, each on
+-- its own (no specificity contest), with the unit and spell that made it
+-- match for %unit and %spell. A second pass over the matching forms only:
+-- macro templates' selection never runs it.
+-- ---------------------------------------------------------------------------
+
+-- The fields whose terms name a unit.
+local NOTIFY_TERM_PREFIXES = { CAST = true, SCHOOL = true, AURA = true, COMBAT = true }
+
+-- An address's unit token, for the runtime's UnitName.
+local function addressUnit(address)
+    if address == "SELF" then
+        return "player"
+    end
+    if address == "TARGET" or address == "FOCUS" or address:match("^PARTY%d$") or address:match("^ARENA%d$")
+        or address:match("^ARENAPET%d$") then
+        return string.lower(address)
+    end
+    return nil
+end
+
+-- A copy of `condition` reading one address (`field`), and one value when
+-- `value` is given.
+local function narrowed(condition, field, value)
+    local copy = {}
+    for key, item in pairs(condition) do
+        copy[key] = item
+    end
+    copy.field = field
+    if value then
+        copy.values = { value }
+    end
+    return copy
+end
+
+-- The addresses a term ranges over: the COMP: forms' matching opponents,
+-- otherwise its own.
+local function termAddresses(values, prefix, address)
+    if address:sub(1, 9) == "COMP:NOT:" then
+        local slot = resolveNotClassSlot(values, address:sub(10))
+        return slot and { "ARENA" .. slot } or {}
+    end
+    if address:sub(1, 5) == "COMP:" then
+        return castCompAddresses(values, prefix .. ":" .. address)
+    end
+    return { address }
+end
+
+-- What a matching condition matched on: { address, prefix (CAST, AURA...),
+-- unit (a unit token or nil), name (a name the state knows, or nil), spell
+-- (upper case, or nil), any (it matched through CAST:...=ANY) }.
+-- nil for a term that names no unit: a negated one, FLAG, DUEL=... and the
+-- like. A #DECLARE reference looks inside its matching group.
+local function matchedTerm(values, condition)
+    if condition.negated then
+        return nil
+    end
+    local field = condition.field
+    if field:sub(1, 4) == "VAR:" then
+        for _, group in ipairs(condition.declaredGroups or {}) do
+            if groupMatches(values, group) then
+                for _, inner in ipairs(group) do
+                    local term = matchedTerm(values, inner)
+                    if term then
+                        return term
+                    end
+                end
+                return nil
+            end
+        end
+        return nil
+    end
+    local prefix, address = field:match("^(%u+):(.+)$")
+    if not (prefix and NOTIFY_TERM_PREFIXES[prefix]) then
+        return nil
+    end
+    for _, slot in ipairs(termAddresses(values, prefix, address)) do
+        local single = condition.placeholder and condition or narrowed(condition, prefix .. ":" .. slot)
+        if conditionMatches(values, single) then
+            local term = { address = slot, prefix = prefix }
+            if condition.placeholder then
+                term.unit = resolvePlaceholderUnit(values, condition.placeholder)
+            else
+                term.unit = addressUnit(slot)
+            end
+            if slot == "DUELOPPONENT" then
+                term.name = values.DUEL_NAME
+            elseif slot == "SUCCUBUS" then
+                term.name = values.DUEL_SUCCUBUS
+            end
+            if condition.measure then
+                term.spell = condition.spell or condition.aura
+                if prefix == "CAST" and term.spell == ANY_CAST then
+                    term.spell, term.any = values["CAST:" .. slot], true
+                end
+            elseif prefix == "SCHOOL" then
+                term.spell = values["CAST:" .. slot]
+            elseif prefix ~= "COMBAT" then
+                for _, value in ipairs(condition.values or {}) do
+                    if conditionMatches(values, narrowed(single, single.field, value)) then
+                        term.spell = value
+                        break
+                    end
+                end
+                if prefix == "CAST" and term.spell == ANY_CAST then
+                    term.spell, term.any = values["CAST:" .. slot], true
+                end
+            end
+            return term
+        end
+    end
+    return nil
+end
+
+-- The matching #NOTIFY / #CASTBAR branches for `values`, in source order:
+-- a list of { form, term, castTerm } (term as matchedTerm, or {} when no
+-- term names a unit; castTerm the first CAST or SCHOOL term, else term). A
+-- form of a mode that steps aside for a live mode does not match.
+function Compiler.NotifyMatches(parsed, values)
+    values = values or {}
+    local matches = {}
+    local liveByTier = liveModes(parsed, values)
+    for _, form in ipairs(parsed.forms) do
+        if (form.notify or form.castbar) and not yieldsTo(form, liveByTier) then
+            for _, group in ipairs(form.groups) do
+                if groupMatches(values, group) then
+                    local term, castTerm
+                    for _, condition in ipairs(group) do
+                        local found = matchedTerm(values, condition)
+                        if found then
+                            term = term or found
+                            if found.prefix == "CAST" or found.prefix == "SCHOOL" then
+                                castTerm = found
+                                break
+                            end
+                        end
+                    end
+                    table.insert(matches, { form = form, term = term or {}, castTerm = castTerm or term or {} })
+                    break
+                end
+            end
+        end
+    end
+    return matches
+end
+
 -- Whether two compiled outputs write the same secure attributes: equal
 -- text, or stepped outputs with the same blocks and resets.
 function Compiler.SameOutput(a, b)
@@ -2839,6 +3647,10 @@ for _, specs in pairs({
     end
 end
 
+local schoolTokens = {
+    PHYSICAL = true, HOLY = true, FIRE = true, NATURE = true,
+    FROST = true, SHADOW = true, ARCANE = true,
+}
 local instanceTokens = { NONE = true, PARTY = true, RAID = true, PVP = true, ARENA = true }
 
 -- Which closed vocabulary (if any) a field's values come from.
@@ -2852,6 +3664,9 @@ local function fieldVocabulary(field)
     end
     if field == "SPEC" or field == "PLAYER_SPEC" then
         return specTokens, "specialization"
+    end
+    if field:sub(1, 7) == "SCHOOL:" then
+        return schoolTokens, "school"
     end
     if field == "INSTANCE" then
         return instanceTokens, "instance type"
@@ -2873,7 +3688,7 @@ local function fieldWatches(field)
     end
     local prefix = field:match("^(%u+):")
     if prefix then
-        local main = prefix
+        local main = (prefix == "SCHOOL") and "CAST" or prefix
         if field:match("^%u+:COMP:") then
             return main, "ARENA"
         end
@@ -2882,7 +3697,7 @@ local function fieldWatches(field)
     if field == "INSTANCE_NAME" then
         return "INSTANCE"
     end
-    if field == "DUEL_SUCCUBUS" then
+    if field == "DUEL_SUCCUBUS" or field == "RIVAL" then
         return "DUEL"
     end
     if field == "COMP" or field:match("^ARENA%d$") then
@@ -2895,7 +3710,8 @@ local function fieldWatches(field)
 end
 
 local function displayField(field)
-    return (field:gsub(":COMP:NOT:", ":COMP:NOT"))
+    field = field:gsub(":COMP:NOT:", ":COMP:NOT")
+    return (field:gsub(":COMP:PET:(%u+)$", ":COMP:%1PET"))
 end
 
 -- Where a class placeholder in a branch resolves, judged from the branch's
@@ -3032,6 +3848,18 @@ function Compiler.Lint(parsed)
     -- ARENA in an arena-only branch, GROUP in one that can't be in an arena);
     -- where the branch doesn't say, either one satisfies it.
     local function scanBody(text, line, context)
+        for bodyLine in text:gmatch("[^\n]+") do
+            local list, cooldown = spellListKinds(bodyLine)
+            if list and not parsed.watchSet.KNOWN and not missingWatch.KNOWN then
+                missingWatch.KNOWN = true
+                warn(line, "a {spell " .. (cooldown and "else" or "or")
+                    .. " spell} list needs #WATCH KNOWN to follow the spells you learn.")
+            end
+            if cooldown and not parsed.watchSet.PLAYER_CD and not missingWatch.PLAYER_CD then
+                missingWatch.PLAYER_CD = true
+                warn(line, "a {spell else spell} list needs #WATCH PLAYER_CD to follow your cooldowns.")
+            end
+        end
         for at, word, hash, digits in text:gmatch(PLACEHOLDER_PATTERN) do
             local kind = classifyPlaceholder(at, word)
             local shown = at .. word .. (digits ~= "" and (hash .. digits) or "")
@@ -3142,6 +3970,15 @@ function Compiler.NeededWatches(parsed)
     end
     local function scanBody(lines, numbers, context)
         for index, line in ipairs(lines or {}) do
+            local list, cooldown = spellListKinds(line)
+            if list then
+                needs.KNOWN = needs.KNOWN or {}
+                needs.KNOWN[numbers and numbers[index] or 0] = true
+            end
+            if cooldown then
+                needs.PLAYER_CD = needs.PLAYER_CD or {}
+                needs.PLAYER_CD[numbers and numbers[index] or 0] = true
+            end
             for at, word in line:gmatch(PLACEHOLDER_PATTERN) do
                 local watch = placeholderWatch(at, word, context)
                 if watch then
@@ -3160,17 +3997,19 @@ function Compiler.NeededWatches(parsed)
     return needs
 end
 
--- The answers of a parsed template's aura .TIME comparisons against
--- `values`, as one string ("1" / "0" per condition, in source order). The
--- .TIME timer (§5.7.1) recompiles when it changes: a remaining time
--- crossing a threshold has no event of its own.
-function Compiler.TimeSignature(parsed, values)
+-- The answers of a parsed template's aura .TIME comparisons (or, with
+-- `cast`, its cast .TIME ones) against `values`, as one string ("1" / "0"
+-- per condition, in source order). The .TIME timers (§5.7.1, §5.11.1)
+-- recompile when it changes: a remaining time crossing a threshold has no
+-- event of its own.
+function Compiler.TimeSignature(parsed, values, cast)
+    cast = cast and true or false
     local parts = {}
     local seen = {}
     local function scanGroups(groups)
         for _, group in ipairs(groups or {}) do
             for _, condition in ipairs(group) do
-                if condition.measure == "TIME" and not seen[condition] then
+                if condition.measure == "TIME" and (condition.cast or false) == cast and not seen[condition] then
                     seen[condition] = true
                     table.insert(parts, conditionMatches(values, condition) and "1" or "0")
                 end
@@ -3260,7 +4099,8 @@ end
 -- Fields whose state value is a set: a single value adds to the live set, a
 -- [list] replaces it.
 local function isSetField(field)
-    return field == "FLAG" or field == "PLAYER_CD" or field:sub(1, 5) == "AURA:"
+    return field == "FLAG" or field == "PLAYER_CD" or field == "KNOWN" or field:sub(1, 5) == "AURA:"
+        or field:sub(1, 7) == "SCHOOL:"
 end
 
 -- Parses the Preview-As line. Terms are separated by spaces or AND; each is
@@ -3303,17 +4143,21 @@ function Compiler.ParseOverrides(text)
                 return nil, "Expected = after ." .. measure.measure .. " (Preview-As sets an amount: .TIME=4m)"
             end
             scanner.pos = scanner.pos + 1
-            local amount, amountText = readMeasureAmount(scanner, measure.measure)
+            local amount, amountText = readMeasureAmount(scanner, measure.measure, measure.cast)
             if not amount then
                 return nil, amountText
             end
-            local key = measure.field .. ":\"" .. measure.aura .. "\"." .. measure.measure
+            if measure.cast and measure.field:match("^CAST:COMP:") then
+                return nil, "Preview-As can't set a cast's .TIME on " .. displayField(measure.field)
+                    .. ": name the slot (CAST:ARENA1:...)"
+            end
+            local key = measure.field .. ":\"" .. (measure.aura or measure.spell) .. "\"." .. measure.measure
             if measures[key] then
                 return nil, key .. " is given twice"
             end
             measures[key] = {
                 amountText, field = measure.field, placeholder = measure.placeholder,
-                aura = measure.aura,
+                aura = measure.aura, spell = measure.spell, cast = measure.cast,
                 measure = measure.measure, amount = amount,
             }
             table.insert(sequence, key)
@@ -3362,6 +4206,8 @@ function Compiler.ParseOverrides(text)
             end
         elseif field == "DUEL" and values[1] ~= "ANY" and not classNames[values[1]] then
             return nil, "Unknown class \"" .. values[1] .. "\" for DUEL (a class or ANY)"
+        elseif field == "RIVAL" and not rivalValues[values[1]] then
+            return nil, "Unknown RIVAL \"" .. values[1] .. "\" (ARENA, WORLD, ANY or NO)"
         end
         overrides[field] = values
         table.insert(termFields, field)
@@ -3403,6 +4249,8 @@ local PREVIEW_DUEL_NAME = "Preview"
 --   DUEL=<CLASS|ANY> also sets DUEL_NAME (the live one, else "Preview"), so
 --                    DUEL=ANY and DUELOPPONENT behave as in a live duel;
 --   DUEL_SUCCUBUS    YES/NO sets or clears the succubus name (in a duel);
+--   RIVAL=<KIND>     a duel opponent of that kind; ARENA (and ANY) gives
+--                    DUELOPPONENT a unit, the live one else arena1;
 --   FLAG=X           adds to the live set, FLAG=[X,Y] sets the whole set (as
 --                    for every set field; for AURA:<PLACEHOLDER> the live
 --                    set is the resolved unit's);
@@ -3454,6 +4302,13 @@ function Compiler.BuildPreviewValues(values, overrides)
             copy.DUEL_NAME = copy.DUEL_NAME or PREVIEW_DUEL_NAME
             copy.DUEL_SUCCUBUS = accepted[1] == "YES" and (values.DUEL_SUCCUBUS or "Preview Succubus") or nil
             info.duelActive = true
+        elseif field == "RIVAL" then
+            -- ANY previews an arena rival, the one with a unit
+            local rival = accepted[1] == "ANY" and "ARENA" or accepted[1]
+            copy.DUEL_NAME = copy.DUEL_NAME or PREVIEW_DUEL_NAME
+            copy.RIVAL = rival
+            copy.DUEL_UNIT = rival == "ARENA" and (values.DUEL_UNIT or "arena1") or nil
+            info.duelActive = true
         else
             copy[field] = accepted[1]
             local slot = field:match("^ARENA(%d)$")
@@ -3474,7 +4329,12 @@ function Compiler.BuildPreviewValues(values, overrides)
         end
         copy._AURAPREVIEW = previews
         for _, accepted in ipairs(measures) do
-            do
+            if accepted.cast then
+                -- A cast's .TIME: that spell on the address's cast bar,
+                -- ending that long from now.
+                copy[accepted.field] = accepted.spell
+                copy["CASTEND:" .. accepted.field:sub(6)] = (values._NOW or 0) + accepted.amount
+            else
                 local key = accepted.field .. ":" .. accepted.aura
                 local entry = {}
                 for measure, amount in pairs(previews[key] or {}) do
@@ -3530,7 +4390,7 @@ function Compiler.OverridesFromGroups(groups)
         end
         local field = condition.field
         if condition.measure then
-            return nil, "its condition tests an aura's ." .. condition.measure
+            return nil, "its condition tests " .. (condition.cast and "a cast's ." or "an aura's .") .. condition.measure
         elseif field:sub(1, 4) == "VAR:" then
             return nil, "its condition uses a #DECLARE name"
         elseif field:find(":COMP:", 1, true) then
@@ -3729,7 +4589,7 @@ local function tokenizeExpression(line, pos, add)
                 local nextChar = line:match("^%s*(.)", e + 1)
                 local measureAddress
                 valueKind = "value"
-                local measureKind = upper:match("^(AURA):")
+                local measureKind = upper:match("^(AURA):") or upper:match("^(CAST):")
                 if measureKind then
                     if upper:sub(-1) == ":" and (nextChar == '"' or nextChar == "'") then
                         measureAddress = upper:sub(1, -2)
@@ -3765,6 +4625,13 @@ local function tokenizeBody(line, add)
         end
         add(b1, b2, "conditional")
         pos = b2 + 1
+    end
+    if s then
+        for start, inner, stop in line:gmatch("(){([^{}]*)}()") do
+            if Compiler.SpellList(inner) then
+                add(start, stop - 1, "placeholder")
+            end
+        end
     end
     for start, at, word, hash, digits, stop in line:gmatch("()(@?)%f[%w_]([%a]+)%f[^%w_](#?)(%d*)()") do
         local kind = classifyPlaceholder(at, word)

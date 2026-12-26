@@ -1,7 +1,9 @@
 local addon = WMacroCompiler
 local AceGUI = LibStub("AceGUI-3.0")
 local Theme = addon.Theme
-local UI = { selectedScope = nil, selectedName = nil, editing = false, filter = "" }
+-- kind: the kind of template the list and the editor show, as
+-- addon:TemplateStore's (nil: macro templates).
+local UI = { selectedScope = nil, selectedName = nil, editing = false, filter = "", kind = nil }
 addon.UI = UI
 
 local CLASS_ORDER = {
@@ -14,34 +16,43 @@ local BLACK_SQUARE = "Interface\\Buttons\\WHITE8X8"
 local NO_CATEGORY = "__NONE__"
 local DRAFT_NAME = "new_macro"
 local DRAFT_SOURCE = "#DEFAULT\n"
--- Vertical space between the search box and the template list, so the
--- list's scrollbar arrow never touches the search box.
-local LIST_TOP_GAP = 6
--- Vertical space between the editor's dropdown row and the source box.
-local EDITOR_SECTION_GAP = 10
--- Vertical space between the source box and the Preview-as row: its label's
--- own padding adds about as much as the note line under the row, so the
--- row sits evenly between the source and preview boxes.
-local PREVIEW_AS_GAP = 6
--- Space between both columns' bottom edge and the window's bottom pipe
--- (the content area already keeps clear of it; no Close button down there).
-local WINDOW_BOTTOM_GAP = 0
--- Sidebar width and the gap between the sidebar and the editor column.
-local SIDEBAR_WIDTH = 220
-local COLUMN_GAP = 14
--- The sidebar's left edge sits this far in from the content area's (within
--- SIDEBAR_WIDTH, so the editor column stays put): the frame's valve wheel,
--- bottom left, reaches 2 units into the content area (one more, by eye).
-local SIDEBAR_INSET = 3
--- Both columns' tops sit this far below the content area's (the editor is
--- anchored to the sidebar's top, so its heading stays level with the class
--- dropdown).
-local SIDEBAR_TOP = 1
+-- A new notification template (§5.20): no #DEFAULT, nothing fires yet.
+local DRAFT_NOTIFY_NAME = "new_alert"
+local DRAFT_NOTIFY_SOURCE = ""
+-- The page, from the content area's top left: the darker column with the
+-- sidebar's controls and the template list's well, and the editor.
+local COLUMN_WIDTH = 258
+local SIDEBAR_INSET, SIDEBAR_WIDTH, SIDEBAR_TOP = 14, 232, 4
+local LIST_TOP, PAGE_BOTTOM = 166, 10
+local EDITOR_LEFT, EDITOR_TOP, EDITOR_RIGHT = 270, 10, 4
+-- A row of buttons in the sidebar: the row's height, which spaces the rows
+-- (Flow adds 3 between two); the last one's, before the search.
+local SIDEBAR_ROW, SIDEBAR_LAST_ROW = 27, 27
+-- The page's scrollbar column: the bar ends at the editor's right edge.
+local EDITOR_BAR_SPACE = 24
+local EDITOR_LEFT_REACH = 8 -- room for the shadows of what stands at its left edge
+-- The editor's blocks: the gaps under the header, between two rows of
+-- fields, over the source's tabs, over the Preview-as row and over the
+-- preview's heading (the note line stands in it).
+local HEADER_GAP = 12
+local ROW_STEP = 30
+local EDITOR_SECTION_GAP = 12
+local PREVIEW_AS_GAP = 12
+-- The fields' places on their rows, and the buttons' at its end.
+local FIELD_X, FIELD2_LABEL_X, FIELD2_X = 60, 252, 306
+local FIELD_WIDTH, NAME_WIDTH = 176, 262
+local SAVE_X, DUPLICATE_X, EXPORT_X = 334, 428, 522
+local BUTTON_WIDTH, LAST_BUTTON_WIDTH = 86, 90
+local PREVIEW_AS_X, PREVIEW_AS_WIDTH, PREVIEW_MODE_X, PREVIEW_LIVE_X = 70, 354, 436, 534
+local HEADER_ICON, HEADER_ICON_X, HEADER_ICON_Y = 36, 5, 4
+local ENABLED_X, ENABLED_Y, ENABLED_WIDTH = 520, 10, 88
 -- Horizontal gap between buttons sharing a row.
 local BUTTON_GAP = 6
 -- Every flag toggle has the same width: flag names are at most
 -- Compiler.FLAG_NAME_MAX (5) characters.
-local FLAG_BUTTON_WIDTH = 104
+local FLAG_BUTTON_WIDTH = 116 -- a name of five letters, clear of the plate's iris
+-- Added to the button gap after the RIVAL plate, ahead of the flags.
+local RIVAL_GAP = 6
 -- Editor redraws triggered by game-state changes are coalesced to at most
 -- one per REFRESH_INTERVAL seconds (auras and the combat log fire often).
 local REFRESH_INTERVAL = 0.1
@@ -50,7 +61,8 @@ local EXPLAIN_MAX_FORMS = 25
 local EXPLAIN_MAX_EXPRESSION = 70
 
 local TEXT_COLOR = Theme.ShadeCode(1)
-local DIM_COLOR = Theme.ShadeCode(0.5)
+local DIM_COLOR = Theme.DIM_CODE
+local COUNT_COLOR = Theme.COUNT_CODE
 
 -- An AceGUI Label (or `kind`, an InteractiveLabel) in the labels' font:
 -- AceGUI puts GameFontHighlightSmall back on every label it hands out.
@@ -83,23 +95,23 @@ local MODE_PRESETS = {
 -- plus the editor's own line marks: "active" (the #IF / #MODE that is
 -- currently selected) and "error" (the line an error points at).
 local HIGHLIGHT_COLORS = {
-    comment = "7f7f7f",
-    directive = "ffd100",
-    active = "40ff40",
-    bad = "ff5555",
-    number = "ff9f40",
-    name = "ffe680",
-    field = "66ccff",
-    badfield = "ff5555",
-    keyword = "c586ff",
-    string = "a8e07a",
+    comment = "857a6c",
+    directive = "ffbf3c",
+    active = "6dff5c",
+    bad = "ff6060",
+    number = "ff9a4a",
+    name = "ffe690",
+    field = "6fe3ea",
+    badfield = "ff6060",
+    keyword = "ff8fce",
+    string = "dde052",
     value = nil, -- plain text color
-    operator = "a0a0a0",
-    command = "8fb8ff",
-    conditional = "d7ba7d",
-    placeholder = "ff79c6",
-    macro = "8fb8ff",
-    error = "ff4040",
+    operator = "b3a798",
+    command = "58d9a8",
+    conditional = "e2b56e",
+    placeholder = "ff8468",
+    macro = "58d9a8",
+    error = "ff4b4b",
 }
 
 -- Blizzard icon art has small rounded-corner notches baked into the
@@ -142,6 +154,19 @@ local function currentClass()
     return class or "ROGUE"
 end
 
+-- A template's icon, as in its row: its own, else its class's, else none.
+-- -> the texture and its coordinates (left, right, top, bottom).
+function UI:TemplateIcon(scope, name, kind)
+    local record = (addon:TemplateStore(kind)[scope] or {})[name]
+    if record and record.icon then
+        return record.icon, ICON_ZOOM, 1 - ICON_ZOOM, ICON_ZOOM, 1 - ICON_ZOOM
+    end
+    local coords = scope ~= "GENERAL" and classIconCoords(scope)
+    if coords then
+        return CLASS_ICON, unpack(coords)
+    end
+end
+
 local function className(class)
     if class == "GENERAL" then
         return "General"
@@ -172,6 +197,15 @@ local function sortedKeys(tbl)
     return keys
 end
 
+-- A school value is a set ({ FROST = true, FIRE = true }); show it as
+-- "FIRE+FROST".
+local function formatSchool(value)
+    if type(value) ~= "table" then
+        return tostring(value or "-")
+    end
+    local keys = sortedKeys(value)
+    return #keys > 0 and table.concat(keys, "+") or "-"
+end
 
 --[[-----------------------------------------------------------------------------
 Syntax highlighting (§13.3). Editor-only: runs when the source box is edited
@@ -253,152 +287,15 @@ local function highlightSource(plain, context)
 end
 UI.HighlightSource = highlightSource
 
--- AceGUI's Flow layout lines up row siblings by their `alignoffset` (the
--- distance from a widget's top to its alignment line). An edit box has one,
--- tied to its frame with the input box at the bottom; a Button has none, so
--- Flow centres the button on that line. Give the button an offset that puts
--- its vertical centre on the input box's centre. Measured at runtime.
--- Whole pixels only: a widget placed on a half pixel can lose a 1px edge
--- of its art.
-local function round(value)
-    return math.floor(value + 0.5)
-end
-
--- Flow puts a widget's top (a_e - a) below the edit box widget's top, so a
--- widget whose visible centre is `centre` below its own top lines up with
--- the edit box's visible centre `boxCentre` when a = a_e - boxCentre + centre.
--- Clamped to [0, a_e]: never above the edit box widget's own top (where the
--- row starts), so an implausible measurement can't push it out of the row.
-local function offsetFor(editBox, boxCentre, centre)
-    local editOffset = editBox.alignoffset or 30
-    return math.max(0, math.min(round(editOffset - boxCentre + centre), editOffset))
-end
-
--- First estimate, before anything is drawn: the input box is bottom-
--- anchored in the edit box widget, and the widget's visible part is assumed
--- to be centred in its frame.
-local function alignWithEditBox(widget, editBox)
-    local boxHeight = editBox.editbox and editBox.editbox:GetHeight() or 19
-    local boxCentre = editBox.frame:GetHeight() - boxHeight / 2
-    widget.alignoffset = offsetFor(editBox, boxCentre, widget.frame:GetHeight() / 2)
-end
-
--- The visible part of an edit box: its backdrop when it has one (the
--- themed field draws its art on the input box itself, which is then its
--- own backdrop), else the input box.
-local function visibleRegion(region)
-    return region and (region.backdrop or region)
-end
-
 local pixelSize = Theme.PixelSize
-
--- The edit box's x offset in its widget (0 for WMC-EditBox; 7 was AceGUI's).
-local function boxLeft(editBox)
-    return editBox.boxLeft or 7
-end
-
--- The input box is made exactly as tall as the row's button (a whole number
--- of screen pixels). The box's height is changed by moving its top anchor
--- (its bottom is pinned to the widget's bottom); the original anchor is put
--- back before the widget is released (restoreEditBoxHeight). `delta` extra
--- pixels make the visible box taller.
-local function matchBoxHeight(editBox, wanted)
-    local inner = editBox.editbox
-    local region = visibleRegion(inner)
-    local have = region and region:GetTop() and region:GetBottom()
-        and (region:GetTop() - region:GetBottom()) or (region and region:GetHeight())
-    if not (inner and inner.SetPoint and wanted and wanted > 0) then
-        return true -- nothing to size
-    end
-    if not (have and have > 0) then
-        return false -- not drawn yet: retry next frame
-    end
-    local applied = inner._wmcDelta or 0
-    local delta = wanted - (have - applied)
-    if delta ~= applied then
-        local baseY = (editBox.label and editBox.label:IsShown()) and -18 or 0
-        inner._wmcDelta = delta
-        inner:SetPoint("TOPLEFT", editBox.frame, "TOPLEFT", boxLeft(editBox), baseY + delta)
-    end
-    return true
-end
-
--- SetLabel re-anchors the input box (dropping the extra height); call this
--- after every SetLabel on a matched box.
-local function reapplyBoxHeight(editBox)
-    local inner = editBox and editBox.editbox
-    if inner and inner._wmcDelta and inner.SetPoint then
-        local baseY = (editBox.label and editBox.label:IsShown()) and -18 or 0
-        inner:SetPoint("TOPLEFT", editBox.frame, "TOPLEFT", boxLeft(editBox), baseY + inner._wmcDelta)
-    end
-end
-
-local function restoreEditBoxHeight(editBox)
-    local inner = editBox and editBox.editbox
-    if inner and inner._wmcDelta then
-        local baseY = (editBox.label and editBox.label:IsShown()) and -18 or 0
-        inner._wmcDelta = nil
-        inner:SetPoint("TOPLEFT", editBox.frame, "TOPLEFT", boxLeft(editBox), baseY)
-    end
-end
-
--- On screens where one unit is not exactly one pixel (UI scale not
--- "pixel perfect"), a 24-unit button is 24.4 pixels tall and its edges fall
--- between pixels. The job's buttons get a whole-pixel height, and after
--- layout each is nudged so its top edge sits on a pixel line.
-local function snapUnits(value, pixel)
-    return round(value / pixel) * pixel
-end
-
--- job = { editBox, boxHeight }: makes the box `boxHeight` tall (a whole
--- number of screen pixels). The row's buttons are glued to the box
--- (anchorToBox), so they follow it without any measuring here.
-local function correctAlignment(job)
-    local pixel = pixelSize(job.editBox.frame)
-    local target = pixel and snapUnits(job.boxHeight, pixel) or job.boxHeight
-    return matchBoxHeight(job.editBox, target)
-end
-
--- Runs correctAlignment one frame after a redraw (and after the window is
--- shown), retrying a few frames while positions are still unresolved.
-local alignFrame = CreateFrame("Frame")
-alignFrame:Hide()
-UI.alignFrame = alignFrame
-alignFrame:SetScript("OnUpdate", function(frame)
-    frame.tries = (frame.tries or 0) + 1
-    local pending = false
-    for index, job in pairs(frame.jobs or {}) do
-        if correctAlignment(job) then
-            frame.jobs[index] = nil
-        else
-            pending = true
-        end
-    end
-    if not pending or frame.tries >= 10 then
-        frame.jobs = nil
-        frame:Hide()
-    end
-end)
-
-local function scheduleAlignment(...)
-    local jobs = {}
-    for index = 1, select("#", ...) do
-        local job = select(index, ...)
-        if job then
-            table.insert(jobs, job)
-        end
-    end
-    alignFrame.jobs = jobs
-    alignFrame.tries = 0
-    alignFrame:Show()
-end
 
 -- Pixel snapping. A frame that sits on a fraction of a pixel can lose a 1px
 -- edge of its art. Dragging leaves the window at an arbitrary fractional
 -- position, so it is snapped to whole screen pixels when the drag ends and
 -- when the window is shown; everything inside is laid out in whole units
 -- from there.
--- Prints the measured geometry of the name row (for /qmc uidebug).
+-- Prints where the window stands and the measured geometry of the name row
+-- (for /qmc uidebug).
 function UI:DebugGeometry()
     local function line(label, region)
         local top, bottom = region and region:GetTop(), region and region:GetBottom()
@@ -410,14 +307,19 @@ function UI:DebugGeometry()
             label, top, bottom, top - bottom, (top - bottom) / px, top / px)
     end
     local out = {}
+    local window = self.window and self.window.frame
+    local px = window and pixelSize(window)
+    if px and window:GetLeft() and window:GetTop() then
+        out[#out + 1] = string.format("window: left at %.3f px, top at %.3f px", window:GetLeft() / px, window:GetTop() / px)
+    end
     if self.nameBox then
-        out[#out + 1] = line("name box", visibleRegion(self.nameBox.editbox))
+        out[#out + 1] = line("name box", self.nameBox.editbox)
     end
     if self.saveButton then
         out[#out + 1] = line("save button", self.saveButton.frame)
     end
     if self.previewAsBox then
-        out[#out + 1] = line("preview box", visibleRegion(self.previewAsBox.editbox))
+        out[#out + 1] = line("preview box", self.previewAsBox.editbox)
     end
     if self.previewModeButton then
         out[#out + 1] = line("this-mode button", self.previewModeButton.frame)
@@ -436,7 +338,7 @@ function UI:SnapWindow()
     if not (pixel and left and top) then
         return
     end
-    local newLeft, newTop = round(left / pixel) * pixel, round(top / pixel) * pixel
+    local newLeft, newTop = Theme.SnapToPixel(frame, left), Theme.SnapTop(frame, top)
     if math.abs(newLeft - left) < 0.0001 and math.abs(newTop - top) < 0.0001 then
         return
     end
@@ -461,7 +363,7 @@ end
 local function makeGap(width)
     local gap = AceGUI:Create("WMC-Spacer")
     gap:SetWidth(width)
-    gap:SetHeight(24)
+    gap:SetHeight(26)
     return gap
 end
 
@@ -474,8 +376,8 @@ local function nonEmpty(text)
     return (text and text ~= "") and text or " "
 end
 
--- A captioned block of the editor (§13.6): a panel with a gold section tab
--- ("BUTTON", "FORMS", "STATE"), children laid out inside it.
+-- A captioned block of the editor (§13.6): a panel under a gold heading
+-- ("Button", "Forms", "State"), children laid out inside it.
 local SECTION_GAP = 10
 local function addSection(parent, title)
     local section = AceGUI:Create("WMC-Section")
@@ -496,78 +398,6 @@ end
 
 -- All buttons are WMC-Button (Widgets.lua): our own pool, identical press
 -- feedback everywhere, and no state leaking through AceGUI's shared pool.
--- "WMC-Flow": AceGUI's Flow, then the row's own fix-ups. Flow places each
--- widget at whole-unit offsets from its neighbour; when one unit isn't one
--- screen pixel (any UI scale but the pixel-perfect one) those edges land
--- between pixels. A row that needs a widget glued to another sets userdata
--- "wmcAfterLayout" (cleared by AceGUI on release, so nothing leaks into the
--- shared SimpleGroup pool); it runs after every layout, because Flow clears
--- all anchors each time.
--- Flow also counts half of each widget's height below the row's alignment
--- line, which is too much for a labelled field (its line is below its
--- centre: 51 instead of 42). A row that always fits on one line sets
--- userdata "wmcOneRow" and is given its true height instead.
-local function oneRowHeight(children)
-    local line, bottom = 0, 0
-    for _, child in ipairs(children) do
-        local height = child.frame.height or child.frame:GetHeight() or 0
-        line = math.max(line, child.alignoffset or (height / 2))
-    end
-    for _, child in ipairs(children) do
-        local height = child.frame.height or child.frame:GetHeight() or 0
-        bottom = math.max(bottom, line - (child.alignoffset or (height / 2)) + height)
-    end
-    return bottom
-end
-
-if AceGUI.GetLayout and AceGUI.RegisterLayout and AceGUI:GetLayout("Flow") then
-    local flow = AceGUI:GetLayout("Flow")
-    AceGUI:RegisterLayout("WMC-Flow", function(content, children)
-        flow(content, children)
-        local owner = content.obj
-        if owner and owner.GetUserData and owner:GetUserData("wmcOneRow") and owner.LayoutFinished then
-            owner:LayoutFinished(nil, oneRowHeight(children))
-        end
-        local after = owner and owner.GetUserData and owner:GetUserData("wmcAfterLayout")
-        if after then
-            after()
-        end
-    end)
-end
-
--- Glues a row of buttons to an edit box's visible box: the first button's
--- top to the box's top and bottom to bottom, each next button the same to
--- the one before. All share the box's screen pixel rows: same height, edges
--- drawn identically, wherever the window is. `editBox.buttonGap` (the themed
--- field's 6 units) separates them. `follower` (e.g. a checkbox) goes after
--- the last button, centred on it. Only when the box has a visible region of
--- its own (`backdrop`); otherwise Flow's placement is kept.
-local function anchorToBox(editBox, buttons, follower)
-    local inner = editBox.editbox
-    local region = inner and inner.backdrop
-    if not (region and buttons and buttons[1] and buttons[1].frame) then
-        return false
-    end
-    local gap = editBox.buttonGap or 0
-    local frameRight, regionRight = editBox.frame:GetRight(), region:GetRight()
-    local dx = (frameRight and regionRight) and (frameRight - regionRight) or 0
-    local previous, previousIsBox = region, true
-    for _, button in ipairs(buttons) do
-        local frame = button.frame
-        local x = (previousIsBox and dx or 0) + gap
-        frame:ClearAllPoints()
-        frame:SetPoint("TOPLEFT", previous, "TOPRIGHT", x, 0)
-        frame:SetPoint("BOTTOMLEFT", previous, "BOTTOMRIGHT", x, 0)
-        previous, previousIsBox = frame, false
-    end
-    if follower and follower.frame then
-        follower.frame:ClearAllPoints()
-        follower.frame:SetPoint("LEFT", previous, "RIGHT", 2 * gap, 0)
-    end
-    return true
-end
-UI.AnchorToBox = anchorToBox
-
 local function makeButton(text, width, onClick)
     local button = AceGUI:Create("WMC-Button")
     button:SetText(text)
@@ -616,7 +446,7 @@ Dialog:Register("WMC_NEW_CATEGORY", {
         {
             text = ACCEPT_TEXT,
             action = function(text)
-                local ok, errorMessage = addon:CreateCategory(UI.selectedScope, text)
+                local ok, errorMessage = addon:CreateCategory(UI.selectedScope, text, UI.kind)
                 if not ok then
                     addon:Print(errorMessage)
                 end
@@ -664,7 +494,7 @@ Dialog:Register("WMC_RENAME_CATEGORY", {
             text = ACCEPT_TEXT,
             action = function(text, data)
                 local oldName = data and data.name
-                local ok, result = addon:RenameCategory(UI.selectedScope, oldName, text)
+                local ok, result = addon:RenameCategory(UI.selectedScope, oldName, text, UI.kind)
                 if not ok then
                     addon:Print(result)
                     return
@@ -688,7 +518,7 @@ Dialog:Register("WMC_DELETE_CATEGORY", {
             style = "red",
             action = function(_, data)
                 local name = data and data.name
-                addon:DeleteCategory(UI.selectedScope, name)
+                addon:DeleteCategory(UI.selectedScope, name, UI.kind)
                 if UI.editingDraft and UI.draftCategory == name then
                     UI.draftCategory = nil
                 end
@@ -709,7 +539,7 @@ Dialog:Register("WMC_DELETE_TEMPLATE", {
             text = DELETE_TEXT,
             style = "red",
             action = function(_, data)
-                UI:DeleteTemplateConfirmed(data.scope, data.name)
+                UI:DeleteTemplateConfirmed(data.scope, data.name, data.kind)
             end,
         },
         cancelButton(),
@@ -725,7 +555,7 @@ Dialog:Register("WMC_DISCARD_CHANGES", {
     text = "Save changes to '%s' before leaving?",
     hint = "Esc to keep editing",
     buttons = {
-        { text = "Save", action = function() UI:GuardSave() end },
+        { text = "Save", style = "gold", action = function() UI:GuardSave() end },
         { text = "Discard", style = "red", action = function() UI:GuardDiscard() end },
     },
     default = 1,
@@ -793,6 +623,7 @@ function UI:OpenCategoryMenu(name, anchor)
         },
         {
             text = "Delete",
+            danger = true,
             func = function()
                 Dialog:Show("WMC_DELETE_CATEGORY", name, { name = name })
             end,
@@ -859,10 +690,10 @@ do
 end
 
 -- Schedules an editor refresh (and a list rebuild when listChanged) for the
--- next refresh tick. Nothing is drawn while the window is hidden; Toggle
+-- next refresh tick. Nothing is drawn while its page is hidden; PageShown
 -- catches up when it is shown again.
 function UI:RequestRefresh(listChanged)
-    if not self.window or not self.window.frame:IsShown() then
+    if not self:EditorShown() then
         return
     end
     if listChanged then
@@ -874,19 +705,34 @@ end
 --[[-----------------------------------------------------------------------------
 Window
 -------------------------------------------------------------------------------]]
--- An editor laid out while the window is hidden gets no real sizes: on the
+-- An editor laid out while its page is hidden gets no real sizes: on the
 -- first open its tab strip and caption are missing and the source box sits
--- far too low. Toggle redraws such an editor one frame after showing the
--- window, when the window has its geometry.
+-- far too low. PageShown redraws such an editor one frame after showing the
+-- page, when it has its geometry.
 local redrawFrame = CreateFrame("Frame")
 redrawFrame:Hide()
 UI.redrawFrame = redrawFrame
 redrawFrame:SetScript("OnUpdate", function(frame)
     frame:Hide()
-    if UI.editorDrawnHidden and UI.window and UI.window.frame:IsShown() then
+    if UI.editorDrawnHidden and UI:EditorShown() then
         UI:RedrawEditor()
     end
 end)
+
+-- The shown kind's saved templates in `scope` (name -> record).
+function UI:Records(scope)
+    local store = addon.db and addon:TemplateStore(self.kind)
+    return store and store[scope] or {}
+end
+
+function UI:Record(scope, name)
+    return name and self:Records(scope)[name] or nil
+end
+
+-- Parses a source as the shown kind's template.
+function UI:Parse(source)
+    return addon.Compiler.Parse(source or "", self.kind)
+end
 
 -- The editor's input for a saved template.
 local function savedTemplate(scope, name, record)
@@ -908,9 +754,8 @@ function UI:Initialize()
     end
     self.selectedScope = self.selectedScope or currentClass()
 
-    -- The themed window (Widgets.lua): fixed size, pipe frame, title on the
-    -- hanging plaque (also the drag handle), close button in the top-right
-    -- housing.
+    -- The themed window (Widgets.lua): fixed size, its frame, the title band
+    -- (also the drag handle), the close button at its end.
     local window = AceGUI:Create("WMC-Window")
     window:SetFrameStyle("main")
     window:SetTitle(addon.TITLE)
@@ -924,11 +769,11 @@ function UI:Initialize()
     window:SetLayout("Fill")
     window:SetCallback("OnClose", function(widget)
         -- A popup belongs to the window: closing it counts as Escape.
-        Menu:Close()
-        Dialog:Cancel()
+        self:ClosePopups()
         self:SaveOnClose()
-        addon.IconPicker:Cancel()
-        addon.MuteDialog:Cancel()
+        for _, owner in pairs(self.pageOwners) do
+            owner:WindowClosed()
+        end
         self:ClearPreviewAs()
         addon:SetEditorGroupAuras(false)
         widget:Hide()
@@ -942,10 +787,9 @@ function UI:Initialize()
     if window.title and window.title.HookScript then
         window.title:HookScript("OnMouseUp", function()
             self:SnapWindow()
-            -- children were put on pixel lines relative to the old position
-            scheduleAlignment(self.alignJob, self.previewAlignJob)
             -- the docked guide may have to slide the pair back on screen
             addon.Guide:MainMoved()
+            addon.GamePanel:MainMoved()
         end)
     end
     -- The guide docks beside the window while both are shown.
@@ -958,18 +802,26 @@ function UI:Initialize()
         table.insert(UISpecialFrames, "WMCMainWindow")
     end
 
-    -- The two columns are anchored manually inside window.content. AceGUI's
+    -- The Compiler's page, which its alerts share; the other pages are built
+    -- when first opened.
+    self.pageOwners = {}
+    self.page = self.kind == "notify" and "alerts" or "compiler"
+    local page = self:CreatePage()
+    page:Show()
+    self.editorPage, self.pageFrame = page, page
+    -- The two columns are anchored manually inside the page. AceGUI's
     -- Flow layout applies per-row vertical offsets that misalign full-height
     -- siblings, so we only use layout engines *within* each column.
+    Theme.CreateColumn(page, COLUMN_WIDTH)
     local sidebar = AceGUI:Create("SimpleGroup")
     sidebar:SetLayout("Flow")
     sidebar.noAutoHeight = true
-    local sidebarWidth = SIDEBAR_WIDTH - SIDEBAR_INSET
+    local sidebarWidth = SIDEBAR_WIDTH
     sidebar:SetWidth(sidebarWidth)
-    sidebar.frame:SetParent(window.content)
+    sidebar.frame:SetParent(page)
     sidebar.frame:ClearAllPoints()
-    sidebar.frame:SetPoint("TOPLEFT", window.content, "TOPLEFT", SIDEBAR_INSET, -SIDEBAR_TOP)
-    sidebar.frame:SetPoint("BOTTOMLEFT", window.content, "BOTTOMLEFT", SIDEBAR_INSET, WINDOW_BOTTOM_GAP)
+    sidebar.frame:SetPoint("TOPLEFT", page, "TOPLEFT", SIDEBAR_INSET, -SIDEBAR_TOP)
+    sidebar.frame:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", SIDEBAR_INSET, PAGE_BOTTOM)
     sidebar.frame:Show()
     stripGroupSkin(sidebar)
     self.sidebar = sidebar
@@ -999,47 +851,39 @@ function UI:Initialize()
     self.scopeDropdown = scopeDropdown
 
     -- Every button row is the same construction (a full-width group), so
-    -- the vertical spacing between rows is identical. Two buttons share a
-    -- row with a gap between them. The gap is ROW_SLACK short of filling
-    -- the row: Flow wraps a child once the widths it reads back (GetWidth,
-    -- through the UI scale) exceed the row's, and at some scales an exact
-    -- fit read back a hair over and pushed the second button to a row of
-    -- its own.
-    local ROW_SLACK = 0.5
-    local half = math.floor((sidebarWidth - BUTTON_GAP) / 2)
-    local function addButtonRow(buttons)
+    -- the vertical spacing between rows is identical.
+    -- buttons: { { button, x } }.
+    local function addButtonRow(buttons, height)
         local row = AceGUI:Create("SimpleGroup")
-        row:SetLayout("Flow")
+        row:SetLayout("WMC-Fixed")
         row:SetFullWidth(true)
         sidebar:AddChild(row)
         stripGroupSkin(row)
-        for index, button in ipairs(buttons) do
-            if index > 1 then
-                row:AddChild(makeGap(sidebarWidth - 2 * half - ROW_SLACK))
-            end
-            row:AddChild(button)
+        row.noAutoHeight = true
+        row:SetHeight(height or SIDEBAR_ROW)
+        for _, entry in ipairs(buttons) do
+            entry[1]:SetUserData("x", entry[2])
+            row:AddChild(entry[1])
         end
         return row
     end
-    local deleteButton = makeButton("Delete", half, function() self:DeleteSelected() end)
+    local deleteButton = makeButton("Delete", 112, function() self:DeleteSelected() end)
     deleteButton:SetStyle("red")
     addButtonRow({
-        makeButton("New", half, function()
+        { makeButton("New", 112, function()
             self:Guard(function() self:NewTemplate() end)
-        end),
-        deleteButton,
+        end), 0 },
+        { deleteButton, 120 },
     })
-    local newCategoryButton = makeButton("New Category", nil, function()
-        Dialog:Show("WMC_NEW_CATEGORY")
-    end)
-    newCategoryButton:SetFullWidth(true)
-    addButtonRow({ newCategoryButton })
     addButtonRow({
-        makeButton("Import", half, function()
+        { makeButton("New Category", 90, function()
+            Dialog:Show("WMC_NEW_CATEGORY")
+        end), 0 },
+        { makeButton("Import", 58, function()
             self:Guard(function() self:OpenImport() end)
-        end),
-        makeButton("Export All", half, function() self:ExportScope() end),
-    })
+        end), 95 },
+        { makeButton("Export All", 74, function() self:ExportScope() end), 158 },
+    }, SIDEBAR_LAST_ROW)
 
     local search = AceGUI:Create("WMC-EditBox")
     search:SetLabel("Search")
@@ -1057,41 +901,43 @@ function UI:Initialize()
             addon.db.settings.searchInText = on or nil
             self:RefreshList()
         end)
+    search:SetSearch(true)
     search:SetSideButton(self.searchModeButton)
     sidebar:AddChild(search)
     self.searchBox = search
-    sidebar:AddChild(makeSpacer(LIST_TOP_GAP))
+    sidebar:DoLayout()
 
-    -- Full-height children must be last in a Flow group.
+    -- The list, in a well of its own wider than the controls over it.
     local templateScroll = AceGUI:Create("WMC-ScrollFrame")
     templateScroll:SetFramed(true)
     templateScroll:SetLayout("List")
-    templateScroll:SetFullWidth(true)
-    templateScroll:SetFullHeight(true)
-    sidebar:AddChild(templateScroll)
+    templateScroll:SetWidth(SIDEBAR_WIDTH)
+    templateScroll.frame:SetParent(page)
+    templateScroll.frame:ClearAllPoints()
+    templateScroll.frame:SetPoint("TOPLEFT", page, "TOPLEFT", SIDEBAR_INSET, -LIST_TOP)
+    templateScroll.frame:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", SIDEBAR_INSET, PAGE_BOTTOM)
+    templateScroll.frame:Show()
     self.templateScroll = templateScroll
 
-    sidebar:DoLayout()
-
-    -- Right column: editor + preview + status. It starts under the title
-    -- plaque, which hangs into the window from the top pipe.
+    -- Right column: editor + preview + status.
     local editor = AceGUI:Create("WMC-ScrollFrame")
     editor:SetLayout("List")
-    editor.frame:SetParent(window.content)
-    editor.frame:SetPoint("TOPLEFT", sidebar.frame, "TOPRIGHT", COLUMN_GAP, -Theme.EditorTop("main"))
-    editor.frame:SetPoint("BOTTOMRIGHT", window.content, "BOTTOMRIGHT", 0, WINDOW_BOTTOM_GAP)
-    -- The bottom-right gear housing reaches into the content area: end the
-    -- scrollbar (down arrow included) above it.
-    editor:SetBarBottomInset(Theme.BarBottomClearance("main") - WINDOW_BOTTOM_GAP)
+    editor.frame:SetParent(page)
+    editor.frame:SetPoint("TOPLEFT", page, "TOPLEFT", EDITOR_LEFT, -EDITOR_TOP)
+    editor.frame:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", -EDITOR_RIGHT, PAGE_BOTTOM)
+    editor:SetBarSpace(EDITOR_BAR_SPACE)
+    editor:SetLeftReach(EDITOR_LEFT_REACH)
     editor.frame:Show()
     self.editor = editor
-    self:BuildRail(window)
+    self:BuildPageTabs(window)
+    self:RefreshPageTabs()
 
     window:Hide()
     self:RefreshList()
     self:NewTemplate()
 end
 
+-- Opens the window on the page last shown, or closes it.
 function UI:Toggle()
     if not self.window then
         self:Initialize()
@@ -1104,14 +950,186 @@ function UI:Toggle()
         self:ClearPreviewAs()
         self.window:Show()
         self:SnapWindow()
-        self:RefreshList()
-        -- State changes are ignored while hidden; catch up now.
-        self:RefreshSelected()
-        -- Positions only exist once the window is drawn.
-        scheduleAlignment(self.alignJob, self.previewAlignJob)
-        if self.editorDrawnHidden then
-            redrawFrame:Show()
+        self:PageShown()
+    end
+end
+
+--[[-----------------------------------------------------------------------------
+Pages. The window shows one at a time (self.page). "compiler" and "alerts"
+are this file's, one page with another kind of template on it; the others
+belong to PAGE_OWNERS, which have:
+  :BuildPage()       its frame (UI:CreatePage), made on the first call; nil
+                     while it can't be shown
+  :PageShown()       it is on screen: catch up with what changed
+  :PageHidden()      another page took its place
+  :WindowClosed()    the window closed, on whichever page
+  :IsDirty(), :Guard(continue), :Revert()
+                     its unsaved edits, as the Compiler's (none: no edits)
+-------------------------------------------------------------------------------]]
+local PAGE_OWNERS = {
+    macros = function() return addon.BankUI end,
+    keys = function() return addon.KeyList end,
+    loadouts = function() return addon.LoadoutsPage end,
+    guide = function() return addon.Guide end,
+    settings = function() return addon.Settings end,
+}
+local EDITOR_PAGES = { compiler = true, alerts = true }
+
+-- An empty page, over the window's content; hidden.
+function UI:CreatePage()
+    local content = self.window.content
+    local page = CreateFrame("Frame", nil, content)
+    page:SetAllPoints(content)
+    page:Hide()
+    return page
+end
+
+function UI:IsPageShown(page)
+    return self.window ~= nil and self.window.frame:IsShown() and self.page == page
+end
+
+-- The Compiler's or the alerts' page is on screen.
+function UI:EditorShown()
+    return self.window ~= nil and self.window.frame:IsShown() and EDITOR_PAGES[self.page] == true
+end
+
+function UI:ClosePopups()
+    Menu:Close()
+    Dialog:Cancel()
+    addon.IconPicker:Cancel()
+    addon.MuteDialog:Cancel()
+    addon.KeyPrompt:Cancel()
+end
+
+-- The shown page's unsaved edits: whether it has any, the question before
+-- leaving them, and dropping them.
+function UI:PageDirty()
+    if EDITOR_PAGES[self.page] then
+        return self:IsEditorDirty()
+    end
+    local owner = self.pageOwners[self.page]
+    return owner.IsDirty ~= nil and owner:IsDirty()
+end
+
+local function leavePage(self, continue)
+    local editor = EDITOR_PAGES[self.page]
+    local owner = not editor and self.pageOwners[self.page]
+    local function left()
+        -- still there: Discard was the answer
+        if self:PageDirty() then
+            if editor then
+                self:RedrawEditor()
+            else
+                owner:Revert()
+            end
         end
+        continue()
+    end
+    if editor then
+        self:Guard(left)
+    elseif owner.Guard then
+        owner:Guard(left)
+    else
+        left()
+    end
+end
+
+-- Puts `page` in the window. Its owner is told once it is on screen: now,
+-- or when the window opens.
+local function setPage(self, page)
+    local frame = self.editorPage
+    local owner
+    if not EDITOR_PAGES[page] then
+        owner = PAGE_OWNERS[page]()
+        frame = owner:BuildPage()
+        self.pageOwners[page] = owner
+    end
+    self:ClosePopups()
+    local before = self.pageOwners[self.page]
+    if before then
+        before:PageHidden()
+    elseif owner then
+        addon:SetEditorGroupAuras(false)
+    end
+    if self.pageFrame then
+        self.pageFrame:Hide()
+    end
+    self.pageBefore = self.page ~= page and self.page or self.pageBefore
+    self.page, self.pageFrame = page, frame
+    frame:Show()
+    if not owner then
+        local kind = page == "alerts" and "notify" or nil
+        if kind ~= self.kind then
+            self.kind = kind
+            self.selectedName = nil
+            self:NewTemplate()
+        end
+    end
+    self:RefreshPageTabs()
+    if self.window.frame:IsShown() then
+        self:PageShown()
+    end
+end
+
+-- The shown page catches up with what changed while it was hidden.
+function UI:PageShown()
+    local owner = self.pageOwners[self.page]
+    if owner then
+        owner:PageShown()
+        return
+    end
+    self:RefreshList()
+    self:RefreshSelected()
+    if self.editorDrawnHidden then
+        redrawFrame:Show()
+    end
+end
+
+-- Goes to `page` in the open window, after the unsaved-changes guard, then
+-- runs continue (nil: nothing).
+function UI:ShowPage(page, continue)
+    if page == self.page then
+        self:RefreshPageTabs()
+        if continue then
+            continue()
+        end
+        return
+    end
+    if PAGE_OWNERS[page] and not PAGE_OWNERS[page]():BuildPage() then
+        return
+    end
+    leavePage(self, function()
+        setPage(self, page)
+        if continue then
+            continue()
+        end
+    end)
+end
+
+-- As ShowPage, opening the window first. Edits left in a closed window
+-- are asked about where they are.
+function UI:OpenPage(page, continue)
+    if not self.window then
+        self:Initialize()
+    end
+    if PAGE_OWNERS[page] and not PAGE_OWNERS[page]():BuildPage() then
+        return
+    end
+    if not self.window.frame:IsShown() then
+        if page ~= self.page and not self:PageDirty() then
+            setPage(self, page)
+        end
+        self:Toggle()
+    end
+    self:ShowPage(page, continue)
+end
+
+-- Opens the window on `page`, or closes it when that page is on screen.
+function UI:TogglePage(page)
+    if self:IsPageShown(page) then
+        self:Toggle()
+    else
+        self:OpenPage(page)
     end
 end
 
@@ -1119,8 +1137,7 @@ end
 -- template, or a fresh draft). Only for an editor nobody could have typed
 -- into: anything unsaved is lost.
 function UI:RedrawEditor()
-    local record = self.selectedName and addon.db and addon.db.templates[self.selectedScope]
-        and addon.db.templates[self.selectedScope][self.selectedName]
+    local record = self:Record(self.selectedScope, self.selectedName)
     if self.editingDraft or not record then
         self:NewTemplate()
     else
@@ -1292,9 +1309,9 @@ function UI:RefreshTabs()
     local marks = self.modeMarks or {}
     local function label(text, mark)
         if mark == "error" then
-            return "|cffff5555" .. text .. "|r"
+            return "|cff" .. HIGHLIGHT_COLORS.bad .. text .. "|r"
         elseif mark == "active" then
-            return "|cff40ff40" .. text .. "|r"
+            return "|cff" .. HIGHLIGHT_COLORS.active .. text .. "|r"
         end
         return text
     end
@@ -1386,6 +1403,20 @@ local function findDefaultLine(lines)
     end
 end
 
+-- The line the metadata ends above: #DEFAULT.
+local function findBodyLine(lines, kind)
+    -- A notification template (§5.20) has none: its first #IF or #MODE.
+    if kind == "notify" then
+        for index, line in ipairs(lines) do
+            if line:match("^%s*#IF[%s%[]") or line:match("^%s*#MODE[%s%[]") then
+                return index
+            end
+        end
+        return nil
+    end
+    return findDefaultLine(lines)
+end
+
 -- Inserts "#WATCH <watch>" into `lines` after the last metadata line above
 -- #DEFAULT (line `defaultLine`), leaving exactly one blank line between the
 -- #WATCH block and #DEFAULT. Returns #DEFAULT's new line number.
@@ -1420,7 +1451,7 @@ function UI:ResetAutoWatches(source)
     self.autoWatchSkip = {}
     self.autoWatchSeen = {}
     self.autoWatchDeferred = {}
-    local parsed = addon.Compiler.Parse(source or "")
+    local parsed = self:Parse(source)
     if not parsed then
         return
     end
@@ -1448,7 +1479,7 @@ function UI:AutoAddWatches(all)
         return
     end
     local source = self:GetEditorSource()
-    local parsed = addon.Compiler.Parse(source)
+    local parsed = self:Parse(source)
     if not parsed then
         return
     end
@@ -1465,7 +1496,7 @@ function UI:AutoAddWatches(all)
     end
     local deferred = self.autoWatchDeferred or {}
     local lines = splitSourceLines(source)
-    local defaultLine = findDefaultLine(lines)
+    local defaultLine = findBodyLine(lines, self.kind)
     if not defaultLine then
         return
     end
@@ -1557,7 +1588,10 @@ function UI:AddMode(name, condition, watch)
         suffix = suffix + 1
     end
     local lines = splitSourceLines(source)
-    local defaultLine = findDefaultLine(lines)
+    local defaultLine = findBodyLine(lines, self.kind)
+    if not defaultLine and self.kind == "notify" then
+        defaultLine = #lines + 1 -- no branch yet: the watch goes at the end
+    end
     if not defaultLine then
         table.insert(lines, "#DEFAULT")
         defaultLine = #lines
@@ -1676,6 +1710,9 @@ Template list
 local function addTemplateRow(self, scope, name, record, indent)
     local id = addon:TemplateId(scope, name)
     local runtime = addon.runtime.byId[id]
+    if self.kind == "notify" then
+        runtime = addon.Notify.byId[id]
+    end
     local disabled = record.enabled == false
     local hasError = runtime and runtime.error and true or false
     local isDirty = runtime and runtime.dirty and true or false
@@ -1714,13 +1751,19 @@ local function addTemplateRow(self, scope, name, record, indent)
         if self.selectedName == name and self.selectedScope == scope and not self.editingDraft then
             return -- already open; don't prompt to discard our own edits
         end
+        local kind = self.kind
         self:Guard(function()
-            self:Select(scope, name)
+            self:Select(scope, name, kind)
         end)
     end)
     row:SetCallback("OnIconClick", function()
         self:PickIconFor(scope, name)
     end)
+    if self.kind == "notify" then
+        -- No button, so no key to bind (§5.20).
+        self.templateScroll:AddChild(row)
+        return
+    end
     -- Its key here at the row's end; a right-click binds one (KeyPrompt.lua).
     local id = addon:TemplateId(scope, name)
     local key, level = addon.Keys:KeyFor("template", id)
@@ -1753,25 +1796,25 @@ local function addCategoryRow(self, scope, name, count, collapsed, forceOpen)
     row:SetFullWidth(true)
     row:SetRowIcon(false)
     if name then
-        row:SetText(name .. "  " .. DIM_COLOR .. "(" .. count .. ")|r")
-        row:SetTextColor(1, 0.82, 0)
+        row:SetText(name .. "  " .. COUNT_COLOR .. "(" .. count .. ")|r")
+        row:SetTextColor(unpack(Theme.colors.category))
         if forceOpen then
             row:SetExpanded(nil)
         else
             row:SetExpanded(not collapsed)
             row:SetCallback("OnToggle", function()
-                addon:SetCategoryCollapsed(scope, name, not collapsed)
+                addon:SetCategoryCollapsed(scope, name, not collapsed, self.kind)
             end)
             row:SetCallback("OnClick", function()
-                addon:SetCategoryCollapsed(scope, name, not collapsed)
+                addon:SetCategoryCollapsed(scope, name, not collapsed, self.kind)
             end)
         end
         row:SetCallback("OnRightClick", function()
             self:OpenCategoryMenu(name)
         end)
     else
-        row:SetText("Uncategorized" .. "  " .. DIM_COLOR .. "(" .. count .. ")|r")
-        row:SetTextColor(Theme.Shade(0.7))
+        row:SetText("Uncategorized" .. "  " .. COUNT_COLOR .. "(" .. count .. ")|r")
+        row:SetTextColor(unpack(Theme.colors.categoryNone))
         row:SetExpanded(nil)
     end
     self.templateScroll:AddChild(row)
@@ -1808,8 +1851,8 @@ function UI:RefreshList()
     self.selectedRow = nil
     scroll:ReleaseChildren()
     local scope = self.selectedScope
-    local values = addon.db.templates[scope] or {}
-    local categories = addon.db.categories and addon.db.categories[scope]
+    local values = self:Records(scope)
+    local categories = addon:CategoryStore(self.kind)[scope]
     local filter = self.filter or ""
     local searching = filter ~= ""
     local inText = addon.db.settings.searchInText == true
@@ -1854,6 +1897,9 @@ function UI:RefreshList()
             addTemplateRow(self, scope, name, values[name], 0)
         end
     end
+    scroll:SetEmptyText(not next(values) and not hasCategories
+        and "No " .. (self.kind == "notify" and "notifications" or "templates") .. " in " .. className(scope) .. " yet."
+        or nil)
     self:RestoreListScroll(center and self.selectedRow or nil, keepOffset)
 end
 
@@ -1882,7 +1928,7 @@ function UI:RestoreListScroll(row, keepOffset)
     status.offset = math.max(0, math.floor(offset))
     -- Sizes are only reliable while the window is shown; when hidden, the
     -- stored offset is applied by the ScrollFrame's own FixScroll once shown.
-    if scroll.FixScroll and self.window and self.window.frame:IsShown() then
+    if scroll.FixScroll and self:EditorShown() then
         scroll:FixScroll()
     end
 end
@@ -1893,7 +1939,7 @@ function UI:BuildCategoryList()
     local list, order = {}, {}
     list[NO_CATEGORY] = DIM_COLOR .. "None|r"
     table.insert(order, NO_CATEGORY)
-    local categories = addon.db and addon.db.categories[self.selectedScope]
+    local categories = addon.db and addon:CategoryStore(self.kind)[self.selectedScope]
     for _, category in ipairs(categories and sortedKeys(categories) or {}) do
         list[category] = category
         table.insert(order, category)
@@ -1914,14 +1960,14 @@ function UI:RefreshCategoryDropdown()
     if self.editingDraft then
         current = self.draftCategory
     else
-        local record = addon.db and addon.db.templates[self.selectedScope]
-            and addon.db.templates[self.selectedScope][self.selectedName]
+        local record = self:Record(self.selectedScope, self.selectedName)
         current = record and record.category
     end
     if current and not list[current] then
         current = nil
     end
     dropdown:SetValue(current or NO_CATEGORY)
+    self:RefreshHeader()
 end
 
 function UI:UpdateEditorIcon()
@@ -1932,8 +1978,7 @@ function UI:UpdateEditorIcon()
     if self.editingDraft then
         icon = self.draftIcon
     else
-        local record = addon.db and addon.db.templates[self.selectedScope]
-            and addon.db.templates[self.selectedScope][self.selectedName]
+        local record = self:Record(self.selectedScope, self.selectedName)
         icon = record and record.icon
     end
     local scope = self.selectedScope
@@ -1951,12 +1996,13 @@ function UI:UpdateEditorIcon()
 end
 
 function UI:PickIconFor(scope, name)
-    local record = addon.db and addon.db.templates[scope] and addon.db.templates[scope][name]
+    local record = self:Record(scope, name)
     if not record then
         return
     end
+    local kind = self.kind
     addon.IconPicker:Open(record.icon, function(icon)
-        addon:SetTemplateIcon(scope, name, icon)
+        addon:SetTemplateIcon(scope, name, icon, kind)
         if self.selectedScope == scope and self.selectedName == name and not self.editingDraft then
             self:UpdateEditorIcon()
         end
@@ -1974,20 +2020,25 @@ function UI:PickEditorIcon()
     end
 end
 
--- Loads a saved template into the editor. Internal: callers that act on a
--- player's click go through UI:Guard first.
-function UI:Select(scope, name)
-    local record = addon.db and addon.db.templates[scope] and addon.db.templates[scope][name]
+-- Loads a saved template into the editor, showing its kind (`kind` as
+-- addon:TemplateStore's; nil: a macro template). Internal: callers that act
+-- on a player's click go through UI:Guard first.
+function UI:Select(scope, name, kind)
+    local store = addon.db and addon:TemplateStore(kind)
+    local record = store and store[scope] and store[scope][name]
     if not record then
         return
     end
+    local sameKind = kind == self.kind
+    self.kind = kind
+    self:RefreshPageTabs()
     -- The list rebuild that follows centres this template's row.
     self.centerOnRefresh = true
     -- Just saved (created, re-saved or renamed) from this editor: it already
     -- shows exactly this record, so update it in place. Rebuilding would
     -- destroy the Save button under the cursor mid-click (no press/hover
     -- feedback) and move keyboard focus.
-    if self.source and self.nameBox and scope == self.selectedScope
+    if sameKind and self.source and self.nameBox and scope == self.selectedScope
         and self.nameBox:GetText() == name and self:GetEditorSource() == (record.source or "") then
         self:AdoptSaved(scope, name, record)
         return
@@ -2011,9 +2062,7 @@ function UI:AdoptSaved(scope, name, record)
     self.cleanName = name
     self.cleanSource = record.source or ""
     self.enabledValue = record.enabled ~= false
-    if self.heading then
-        self.heading:SetText(classLabel(scope) .. "  " .. TEXT_COLOR .. "/|r  " .. name)
-    end
+    self:RefreshHeader()
     if self.saveButton then
         self.saveButton:SetText("Save")
     end
@@ -2032,29 +2081,33 @@ function UI:AdoptSaved(scope, name, record)
 end
 
 -- The guide's "Try it" (Guide.lua): opens `source` as a new, unsaved
--- GENERAL template (so any class can try it), named from `base`, with the
--- Preview-as line set to `state` (nil: the live state). Opens the window
--- if needed and goes through the unsaved-changes guard.
-function UI:OpenExample(source, state, base)
+-- GENERAL template (so any class can try it) of `kind` (nil: a macro
+-- template), named from `base`, with the Preview-as line set to `state`
+-- (nil: the live state). Opens the window if needed and goes through the
+-- unsaved-changes guard.
+function UI:OpenExample(source, state, base, kind)
     if not self.window then
         self:Initialize()
-    end
-    if not self.window.frame:IsShown() then
-        self:Toggle()
     end
     -- Above the guide, so the guard's dialog is not hidden under it.
     if self.window.frame.Raise then
         self.window.frame:Raise()
     end
-    self:Guard(function()
+    local function open()
         local scope = "GENERAL"
         self.selectedScope = scope
         self.selectedName = nil
+        self.kind = kind
+        self:RefreshPageTabs()
         if self.scopeDropdown then
             self.scopeDropdown:SetValue(scope)
         end
+        local name = addon:UniqueName(scope, base) or DRAFT_NAME
+        if kind == "notify" then
+            name = addon.Notify:UniqueName(scope, base) or DRAFT_NOTIFY_NAME
+        end
         self:DrawEditor({
-            name = addon:UniqueName(scope, base) or DRAFT_NAME,
+            name = name,
             scope = scope,
             source = source,
             enabled = true,
@@ -2064,28 +2117,11 @@ function UI:OpenExample(source, state, base)
         if state then
             self:SetPreviewAs(state)
         end
+    end
+    self:OpenPage(EDITOR_PAGES[self.page] and self.page or "compiler", function()
+        self:Guard(open)
     end)
 end
-
--- The tool rail: icon buttons stacked in the strip between the editor's
--- scrollbar and the column (the main window's right edge), outside the
--- editor's scroll area, so they stay put while it scrolls. The first lines
--- up with the editor's heading row (34 units). The content ends at 927 and
--- the column's left side is at least 962 down to y 245 (frame preview,
--- alpha > 32): a 30 unit strip, room for six.
---   book: the guide (Arcanum);
---   keys: the key list (KeyList.lua);
---   + / -: the window's size steps.
--- What acts on the open template (Make Macro, Key Binding, Send, Mute
--- Lines) is in its source box instead (UI:SourceIcons).
-local RAIL_LEFT = 6       -- units right of the content's right edge
-local RAIL_GAP = 5
-UI.RAIL_GAP = RAIL_GAP
-local HEADING_ROW = 34
-
--- The window size steps (settings.windowSize, Theme.WINDOW_SIZES).
-local SIZE_STEPS = { "smaller", "normal", "larger" }
-local SIZE_NAMES = { smaller = "Smaller", normal = "Normal", larger = "Larger" }
 
 -- A rail button's art (normal, hover glow, pressed, disabled).
 local setRailPiece = Theme.SetRailPiece
@@ -2121,7 +2157,8 @@ end
 -- The template source box's icons, as the bank editor's: Make Macro, Key
 -- Binding, Send and Mute Lines, down its top right corner. Built once; the box (pooled, rebuilt with the editor) carries
 -- them while it's the editor's (TextArea:SetOverlay).
-local SOURCE_ICON_INSET = 6     -- from the box's top and right edges, as the bank editor's
+local SOURCE_ICON_INSET, SOURCE_ICON_TOP = 11, 10 -- from the box's right edge and its top
+local SOURCE_ICON_GAP = 5
 
 function UI:SourceIcons()
     if self.sourceIcons then
@@ -2134,7 +2171,7 @@ function UI:SourceIcons()
         local button = railButton(holder, piece, title, text, onClick)
         local width, height = Theme.PieceSize(piece)
         button:SetPoint("TOPRIGHT", holder, "TOPRIGHT", 0, -y)
-        y = y + height + RAIL_GAP
+        y = y + height + SOURCE_ICON_GAP
         widest = math.max(widest, width)
         return button
     end
@@ -2176,7 +2213,7 @@ function UI:SourceIcons()
         "Switch lines off in one of this template's modes, in every template (/qmc mute).",
         function() addon.MuteDialog:Open(self:GetEditorSource(), self.window and self.window.frame) end)
     holder:SetWidth(widest)
-    holder:SetHeight(y - RAIL_GAP)
+    holder:SetHeight(y - SOURCE_ICON_GAP)
     holder.wmcWidth = widest
     self.sourceIcons = holder
     return holder
@@ -2194,81 +2231,38 @@ function UI:RefreshSourceIcons()
     end
 end
 
-function UI:BuildRail(window)
-    local rail = CreateFrame("Frame", nil, window.content)
-    local width, height = Theme.PieceSize("rail-book")
-    rail:SetWidth(width)
-    rail:SetHeight(1)
-    rail:SetPoint("TOPLEFT", window.content, "TOPRIGHT", RAIL_LEFT,
-        -(Theme.EditorTop("main") + math.floor((HEADING_ROW - height) / 2)))
-    self.rail = rail
-    self.bookButton = railButton(rail, "rail-book", "Arcanum", "The in-game guide: how to write templates.",
-        function() addon.Guide:ToggleFor("main", "compiler") end)
-    self.keysButton = railButton(rail, "rail-keys", "Key Bindings",
-        "Every key bound to a template or a bank macro, as they apply on this character (/qmb keys)."
-            .. " Right-click a template to bind one.",
-        function() addon.KeyList:Open(window.frame) end)
-    local buttons = { self.bookButton, self.keysButton }
-    local function sizeText(delta)
-        return function()
-            local size = SIZE_STEPS[self:SizeStep()]
-            local text = "Now " .. SIZE_NAMES[size] .. (size == "normal" and " (the sharpest)." or ".")
-            if not SIZE_STEPS[self:SizeStep() + delta] then
-                text = text .. (delta > 0 and " It's the largest size." or " It's the smallest size.")
-            end
-            return text .. " Also /qmc size."
-        end
-    end
-    self.largerButton = railButton(rail, "rail-larger", "Larger Window", sizeText(1),
-        function() self:StepWindowSize(1, self.largerButton) end)
-    self.smallerButton = railButton(rail, "rail-smaller", "Smaller Window", sizeText(-1),
-        function() self:StepWindowSize(-1, self.smallerButton) end)
-    -- no wider gap before them: the column's pipe bend comes in below
-    -- (it covered the - plate's corner)
-    table.insert(buttons, self.largerButton)
-    table.insert(buttons, self.smallerButton)
-    local y = 0
-    for _, button in ipairs(buttons) do
-        button:SetPoint("TOP", rail, "TOP", 0, -y)
-        y = y + button:GetHeight() + RAIL_GAP
-    end
-    self:RefreshRail()
+-- The window's pages, down its left side.
+function UI:BuildPageTabs(window)
+    local frame = window.frame
+    local tabs = {
+        { value = "compiler", sign = "compiler", text = "Compiler", onClick = function() self:ShowPage("compiler") end },
+        { value = "alerts", sign = "alerts", text = "Alerts", onClick = function() self:ShowPage("alerts") end },
+        { value = "macros", sign = "macros", text = "Macros", onClick = function() self:ShowPage("macros") end },
+        { value = "keys", sign = "keys", text = "Keys", onClick = function() self:ShowPage("keys") end },
+        { value = "loadouts", sign = "loadouts", text = "Loadouts", onClick = function() self:ShowPage("loadouts") end },
+        { value = "guide", sign = "guide", text = "Guide", onClick = function() self:ShowPage("guide") end },
+        { value = "settings", sign = "settings", text = "Settings", onClick = function() self:ShowPage("settings") end },
+    }
+    self.pageTabs = addon.CreatePageTabs(frame, tabs)
 end
 
-function UI:SizeStep()
-    local size = addon.db and addon.db.settings.windowSize or "normal"
-    for index, step in ipairs(SIZE_STEPS) do
-        if step == size then
-            return index
-        end
-    end
-    return 2
-end
-
--- One size up (delta 1) or down. The clicked button stays where it is on
--- screen (under the cursor, for the next click): the window grows or
--- shrinks around it.
-function UI:StepWindowSize(delta, button)
-    local size = SIZE_STEPS[self:SizeStep() + delta]
-    if not size then
-        return
-    end
+-- size: "smaller", "normal" or "larger". `anchor`, the button clicked, stays
+-- where it is on screen, under the cursor: the window grows or shrinks
+-- around it.
+function UI:SetWindowSize(size, anchor)
     local window = self.window
     local frame = window.frame
     local left, top = frame:GetLeft(), frame:GetTop()
-    local buttonLeft, buttonTop = button:GetLeft(), button:GetTop()
+    local anchorLeft, anchorTop = anchor:GetLeft(), anchor:GetTop()
     local before = frame:GetEffectiveScale()
     addon:SetWindowSize(size)
     local after = frame:GetEffectiveScale()
-    if left and top and buttonLeft and buttonTop and after > 0 then
+    if left and top and anchorLeft and anchorTop and after > 0 then
         local status = window.status or window.localstatus
-        status.left = buttonLeft * before / after - (buttonLeft - left)
-        status.top = buttonTop * before / after - (buttonTop - top)
+        status.left = anchorLeft * before / after - (anchorLeft - left)
+        status.top = anchorTop * before / after - (anchorTop - top)
         status.scale = frame:GetScale()
         window:ApplyStatus()
-    end
-    if addon.Tooltip:IsOwned(button) then
-        button:GetScript("OnEnter")(button)
     end
 end
 
@@ -2288,17 +2282,21 @@ function UI:SendSelected()
     end)
 end
 
--- The size steps grey out at the ends.
-function UI:RefreshRail()
-    local step = self:SizeStep()
-    for button, delta in pairs({ [self.largerButton or false] = 1, [self.smallerButton or false] = -1 }) do
-        if button then
-            if SIZE_STEPS[step + delta] then
-                button:Enable()
-            else
-                button:Disable()
-            end
+-- Lights the tab of the page shown. Another kind of template opens at its
+-- top.
+function UI:RefreshPageTabs()
+    if not self.pageTabs then
+        return
+    end
+    if EDITOR_PAGES[self.page] then
+        self.page = self.kind == "notify" and "alerts" or "compiler"
+        if self.editorShows ~= self.page then
+            self.editorShows = self.page
+            self.editor.scrollbar:SetValue(0)
         end
+    end
+    if self.pageTabs.selected ~= self.page then
+        self.pageTabs:Select(self.page)
     end
 end
 
@@ -2306,10 +2304,14 @@ function UI:NewTemplate()
     self.selectedName = nil
     self.draftIcon = nil
     self.draftCategory = nil
+    local name, source = DRAFT_NAME, DRAFT_SOURCE
+    if self.kind == "notify" then
+        name, source = DRAFT_NOTIFY_NAME, DRAFT_NOTIFY_SOURCE
+    end
     self:DrawEditor({
-        name = DRAFT_NAME,
+        name = name,
         scope = self.selectedScope or currentClass(),
-        source = DRAFT_SOURCE,
+        source = source,
         enabled = true,
         isDraft = true,
     })
@@ -2319,103 +2321,144 @@ end
 --[[-----------------------------------------------------------------------------
 Editor
 -------------------------------------------------------------------------------]]
+
+-- The header: the open template's name, then its class, category and (a
+-- macro template's) the click that runs it, under the name in the name box.
+function UI:RefreshHeader()
+    local heading = self.heading
+    if not heading then
+        return
+    end
+    local notify = self.kind == "notify"
+    local record = not self.editingDraft and self:Record(self.selectedScope, self.selectedName)
+    local category = self.draftCategory
+    if record then
+        category = record.category
+    end
+    heading:SetTitle(self.editingDraft and (notify and "New alert" or "New template") or self.selectedName or "")
+    local note = classLabel(self.selectedScope) .. (category and "  /  " .. category or "")
+    if not notify then
+        note = note .. "      /click WMC_" .. (self.nameBox and self.nameBox:GetText() or "")
+    end
+    heading:SetNote(note)
+end
+
 function UI:DrawEditor(template)
     if not self.editor then
         return
     end
+    -- A notification template (§5.20) drives no button: no compiled
+    -- preview, Button block or button plates; its Forms block says which
+    -- branches match and fired.
+    local notify = self.kind == "notify"
     self.editing = false
-    self.editorDrawnHidden = not (self.window and self.window.frame:IsShown())
+    self.editorDrawnHidden = not self:EditorShown()
     self.editingDraft = template.isDraft and true or false
     self.draftIcon = template.icon
     self.draftCategory = template.category
     self.cleanName = template.name or ""
     self.cleanSource = template.source or ""
-    -- Same for the edit boxes whose height was matched to a button.
-    restoreEditBoxHeight(self.nameBox)
-    restoreEditBoxHeight(self.previewAsBox)
-    self.alignJob = nil
-    self.previewAlignJob = nil
     self.editorLabelHeight = nil
     self.editor:ReleaseChildren()
 
-    local heading = AceGUI:Create("WMC-Title")
+    local heading = AceGUI:Create("WMC-Header")
     self.heading = heading
-    heading:SetText(template.isDraft and ("New " .. classLabel(template.scope) .. " template")
-        or (classLabel(template.scope) .. "  " .. TEXT_COLOR .. "/|r  " .. template.name))
+    heading:SetLayout("WMC-Fixed")
     heading:SetFullWidth(true)
     self.editor:AddChild(heading)
 
-    local nameRow = AceGUI:Create("SimpleGroup")
-    nameRow:SetLayout((AceGUI.GetLayout and AceGUI:GetLayout("WMC-Flow")) and "WMC-Flow" or "Flow")
-    nameRow:SetFullWidth(true)
-    self.editor:AddChild(nameRow)
-    stripGroupSkin(nameRow)
-
-    -- The template's icon in a brass slot; clicking it opens the picker.
+    -- The template's icon; clicking it opens the picker.
     local iconWidget = AceGUI:Create("WMC-Icon")
-    iconWidget:SetImageSize(24, 24)
+    iconWidget:SetImageSize(HEADER_ICON - 4, HEADER_ICON - 4)
     iconWidget:SetCallback("OnClick", function() self:PickEditorIcon() end)
-    nameRow:AddChild(iconWidget)
+    iconWidget:SetWidth(HEADER_ICON)
+    iconWidget:SetHeight(HEADER_ICON)
+    iconWidget:SetUserData("x", HEADER_ICON_X)
+    iconWidget:SetUserData("y", HEADER_ICON_Y)
+    heading:AddChild(iconWidget)
     self.iconWidget = iconWidget
-    nameRow:AddChild(makeGap(6))
+
+    local enabledBox = AceGUI:Create("WMC-CheckBox")
+    enabledBox:SetLabel("Enabled")
+    enabledBox:SetWidth(ENABLED_WIDTH)
+    enabledBox:SetValue(template.enabled ~= false)
+    enabledBox:SetCallback("OnValueChanged", function(_, _, value)
+        self.enabledValue = value and true or false
+        -- A saved template is enabled/disabled right away (like the
+        -- Category dropdown); a draft keeps the choice for "Create".
+        if not self.editingDraft and self.selectedName then
+            local ok, errorMessage = addon:SetTemplateEnabled(self.selectedScope, self.selectedName,
+                self.enabledValue, self.kind)
+            if not ok then
+                self:SetStatus("Error: " .. errorMessage, ERROR_COLOR)
+            end
+            self:RefreshSelected()
+        end
+    end)
+    enabledBox:SetUserData("x", ENABLED_X)
+    enabledBox:SetUserData("y", ENABLED_Y)
+    heading:AddChild(enabledBox)
+    self.enabledBox = enabledBox
+    self.enabledValue = template.enabled ~= false
+
+    self.editor:AddChild(makeSpacer(HEADER_GAP))
+
+    -- The fields and buttons, each at its own place on its row.
+    local function placedRow()
+        local row = AceGUI:Create("SimpleGroup")
+        row:SetLayout("WMC-Fixed")
+        row:SetFullWidth(true)
+        self.editor:AddChild(row)
+        stripGroupSkin(row)
+        return function(widget, x, y)
+            widget:SetUserData("x", x)
+            widget:SetUserData("y", y or 0)
+            row:AddChild(widget)
+            return widget
+        end
+    end
+    local function rowLabel(text)
+        local label = AceGUI:Create("WMC-RowLabel")
+        label:SetText(text)
+        return label
+    end
+    local place = placedRow()
 
     local nameBox = AceGUI:Create("WMC-EditBox")
-    nameBox:SetLabel("Button name  (/click WMC_" .. (template.name or "") .. ")")
-    nameBox:SetWidth(268)
+    self.nameBox = nameBox
+    nameBox:SetWidth(NAME_WIDTH)
     nameBox:SetText(template.name or "")
-    nameBox:SetCallback("OnTextChanged", function(_, _, value)
+    nameBox:SetCallback("OnTextChanged", function()
         if self.editing then
-            nameBox:SetLabel("Button name  (/click WMC_" .. value .. ")")
-            reapplyBoxHeight(nameBox)
+            self:RefreshHeader()
             self:RequestRefresh()
         end
     end)
-    -- Enter creates/saves; the box's own "Okay" button is not needed.
+    -- Enter creates/saves; the box's own "Okay" button is not needed. A
+    -- template just created goes on to its source.
     nameBox:DisableButton(true)
     nameBox:SetCallback("OnEnterPressed", function()
+        local wasDraft = self.editingDraft
         nameBox:ClearFocus()
-        self:SaveSelected()
+        if self:SaveSelected() and wasDraft and self.source then
+            self.source:SetFocus()
+        end
     end)
-    nameRow:AddChild(nameBox)
-    self.nameBox = nameBox
-
-    -- Save, Duplicate and Export; the box and buttons end where the
-    -- Preview-as row's Live button does (612).
-    local saveButton = makeButton(template.isDraft and "Create" or "Save", 96, function() self:SaveSelected() end)
-    local duplicateButton = makeButton("Duplicate", 96, function() self:DuplicateSelected() end)
-    local exportButton = makeButton("Export", 96, function() self:ExportSelected() end)
-    local rowButtons = { saveButton, duplicateButton, exportButton }
-    self.actionButtons = { duplicateButton, exportButton }
-    for _, button in ipairs(rowButtons) do
-        alignWithEditBox(button, nameBox)
-        nameRow:AddChild(button)
-    end
+    place(rowLabel("Name"), 0)
+    place(nameBox, FIELD_X)
+    local saveButton = makeButton(template.isDraft and "Create" or "Save", BUTTON_WIDTH, function() self:SaveSelected() end)
+    saveButton:SetStyle("gold")
+    self.saveButton = place(saveButton, SAVE_X)
+    self.actionButtons = {
+        place(makeButton("Duplicate", BUTTON_WIDTH, function() self:DuplicateSelected() end), DUPLICATE_X),
+        place(makeButton("Export", LAST_BUTTON_WIDTH, function() self:ExportSelected() end), EXPORT_X),
+    }
     for _, button in ipairs(self.actionButtons) do
         button:SetDisabled(template.isDraft and true or false)
     end
-    self.nameRow = nameRow
-    self.saveButton = saveButton
-    -- Each button is glued to the name box's visible box after every layout
-    -- (anchorToBox); their Flow offsets above are only estimates for the
-    -- row's height. The job just makes the box a button's height (24).
-    nameRow:SetUserData("wmcOneRow", true)
-    nameRow:SetUserData("wmcAfterLayout", function()
-        anchorToBox(nameBox, rowButtons)
-    end)
-    anchorToBox(nameBox, rowButtons)
-    self.alignJob = { editBox = nameBox, boxHeight = 24 }
-    scheduleAlignment(self.alignJob, self.previewAlignJob)
-
-    local metaRow = AceGUI:Create("SimpleGroup")
-    metaRow:SetLayout((AceGUI.GetLayout and AceGUI:GetLayout("WMC-Flow")) and "WMC-Flow" or "Flow")
-    metaRow:SetUserData("wmcOneRow", true)
-    metaRow:SetFullWidth(true)
-    self.editor:AddChild(metaRow)
-    stripGroupSkin(metaRow)
 
     local categoryDropdown = AceGUI:Create("WMC-Dropdown")
-    categoryDropdown:SetLabel("Category")
-    categoryDropdown:SetWidth(185)
+    categoryDropdown:SetWidth(FIELD_WIDTH)
     local categoryList, categoryOrder = self:BuildCategoryList()
     categoryDropdown:SetList(categoryList, categoryOrder)
     categoryDropdown:SetValue(template.category or NO_CATEGORY)
@@ -2423,18 +2466,17 @@ function UI:DrawEditor(template)
         local category = value ~= NO_CATEGORY and value or nil
         if self.editingDraft then
             self.draftCategory = category
+            self:RefreshHeader()
         else
-            addon:SetTemplateCategory(self.selectedScope, self.selectedName, category)
+            addon:SetTemplateCategory(self.selectedScope, self.selectedName, category, self.kind)
         end
     end)
-    metaRow:AddChild(categoryDropdown)
-    self.categoryDropdown = categoryDropdown
-    metaRow:AddChild(makeGap(16))
+    place(rowLabel("Category"), 0, ROW_STEP)
+    self.categoryDropdown = place(categoryDropdown, FIELD_X, ROW_STEP)
 
     -- Move a saved template to another class (or GENERAL).
     local moveDropdown = AceGUI:Create("WMC-Dropdown")
-    moveDropdown:SetLabel("Move to")
-    moveDropdown:SetWidth(185)
+    moveDropdown:SetWidth(FIELD_WIDTH)
     local moveList, moveOrder = {}, {}
     for _, class in ipairs(CLASS_ORDER) do
         moveList[class] = classLabel(class)
@@ -2446,36 +2488,14 @@ function UI:DrawEditor(template)
     moveDropdown:SetCallback("OnValueChanged", function(_, _, value)
         self:MoveSelected(value)
     end)
-    metaRow:AddChild(moveDropdown)
-    self.moveDropdown = moveDropdown
-    metaRow:AddChild(makeGap(16))
-
-    local enabledBox = AceGUI:Create("WMC-CheckBox")
-    enabledBox:SetLabel("Enabled")
-    enabledBox:SetWidth(90)
-    enabledBox:SetValue(template.enabled ~= false)
-    enabledBox:SetCallback("OnValueChanged", function(_, _, value)
-        self.enabledValue = value and true or false
-        -- A saved template is enabled/disabled right away (like the
-        -- Category dropdown); a draft keeps the choice for "Create".
-        if not self.editingDraft and self.selectedName then
-            local ok, errorMessage = addon:SetTemplateEnabled(self.selectedScope, self.selectedName, self.enabledValue)
-            if not ok then
-                self:SetStatus("Error: " .. errorMessage, ERROR_COLOR)
-            end
-            self:RefreshSelected()
-        end
-    end)
-    -- No alignoffset: Flow then centres the checkbox on the row's line,
-    -- which is the dropdowns' field centre (not their labels').
-    metaRow:AddChild(enabledBox)
-    self.enabledBox = enabledBox
-    self.enabledValue = template.enabled ~= false
+    place(rowLabel("Move to"), FIELD2_LABEL_X, ROW_STEP)
+    self.moveDropdown = place(moveDropdown, FIELD2_X, ROW_STEP)
+    self:RefreshHeader()
 
     -- Breathing room between the dropdowns and the source tab.
     self.editor:AddChild(makeSpacer(EDITOR_SECTION_GAP))
 
-    -- "TEMPLATE SOURCE" tab and the All / Base / mode tabs, right on top of
+    -- "Template source" heading and the All / Base / mode tabs, right on top of
     -- the source box (which therefore carries no label of its own).
     local tabStrip = AceGUI:Create("WMC-TabStrip")
     tabStrip:SetFullWidth(true)
@@ -2488,14 +2508,18 @@ function UI:DrawEditor(template)
 
     local source = AceGUI:Create("WMC-TextArea")
     source:SetLabel("")
-    source:SetNumLines(15)
+    source:SetNumLines(17)
     source:SetFullWidth(true)
+    source:SetBarInside(true)
     source:SetHighlighter(highlightSource)
     self.editor:AddChild(source)
     self.source = source
-    local icons = self:SourceIcons()
-    source:SetOverlay(icons, SOURCE_ICON_INSET, icons.wmcWidth)
-    self:RefreshSourceIcons()
+    tabStrip:RestOn(source.box)
+    if not notify then
+        local icons = self:SourceIcons()
+        source:SetOverlay(icons, SOURCE_ICON_INSET, icons.wmcWidth, SOURCE_ICON_TOP)
+        self:RefreshSourceIcons()
+    end
     self.highlightKey = nil
     self:LoadSource(template.source or "")
 
@@ -2507,15 +2531,10 @@ function UI:DrawEditor(template)
     self.previewHint = nil
     self.previewError = nil
     self.previewLabelText = nil
-    local asRow = AceGUI:Create("SimpleGroup")
-    asRow:SetLayout((AceGUI.GetLayout and AceGUI:GetLayout("WMC-Flow")) and "WMC-Flow" or "Flow")
-    asRow:SetUserData("wmcOneRow", true)
-    asRow:SetFullWidth(true)
-    stripGroupSkin(asRow)
-    self.editor:AddChild(asRow)
+    local placeAs = placedRow()
     local asBox = AceGUI:Create("WMC-EditBox")
-    asBox:SetLabel("Preview as  (empty = live state)")
-    asBox:SetWidth(440) -- a whole number: a relative width would put the buttons on a fractional pixel
+    asBox:SetPlaceholder("empty = live state")
+    asBox:SetWidth(PREVIEW_AS_WIDTH)
     asBox:DisableButton(true)
     asBox:SetText("")
     asBox:SetCallback("OnTextChanged", function(_, _, value)
@@ -2528,53 +2547,49 @@ function UI:DrawEditor(template)
     asBox:SetCallback("OnEnterPressed", function()
         asBox:ClearFocus()
     end)
-    asRow:AddChild(asBox)
-    self.previewAsBox = asBox
-    local modeButton = makeButton("This mode", 96, function() self:PreviewThisMode() end)
-    alignWithEditBox(modeButton, asBox)
-    asRow:AddChild(modeButton)
-    self.previewModeButton = modeButton
-    local clearButton = makeButton("Live", 64, function() self:SetPreviewAs("") end)
-    alignWithEditBox(clearButton, asBox)
-    asRow:AddChild(clearButton)
-    self.previewClearButton = clearButton
-    -- Same as the name row: both buttons glued to the box after every
-    -- layout; the job makes the box a button's height.
-    asRow:SetUserData("wmcAfterLayout", function()
-        anchorToBox(asBox, { modeButton, clearButton })
-    end)
-    anchorToBox(asBox, { modeButton, clearButton })
-    self.previewAlignJob = { editBox = asBox, boxHeight = 24 }
-    scheduleAlignment(self.alignJob, self.previewAlignJob)
+    placeAs(rowLabel("Preview as"), 0)
+    self.previewAsBox = placeAs(asBox, PREVIEW_AS_X)
+    self.previewModeButton = placeAs(makeButton("This mode", LAST_BUTTON_WIDTH, function() self:PreviewThisMode() end),
+        PREVIEW_MODE_X)
+    self.previewClearButton = placeAs(makeButton("Live", 78, function() self:SetPreviewAs("") end), PREVIEW_LIVE_X)
     local asNote = CreateLabel()
     asNote:SetFullWidth(true)
     asNote:SetText(" ")
     self.editor:AddChild(asNote)
     self.previewAsNote = asNote
 
-    local preview = AceGUI:Create("WMC-TextArea")
-    preview:SetSectionTab("Compiled preview (current game state)")
-    preview:SetNumLines(10)
-    preview:SetFullWidth(true)
-    preview:SetReadOnly(true) -- selectable and copyable, not editable
     self.previewText = ""
-    self.editor:AddChild(preview)
-    self.preview = preview
-    self.editor:AddChild(makeSpacer(SECTION_GAP))
-
-    -- Below the preview, three captioned blocks (§13.6): Button (the secure
-    -- button's state and the output size), Forms (notes, then one row per
-    -- #IF form), State (flags, pins, then the live state as label/value rows).
-    local buttonSection = addSection(self.editor, "Button")
+    self.preview = nil
     local status = CreateLabel()
     status:SetFullWidth(true)
     status:SetColor(unpack(Theme.colors.text))
     status:SetText(" ")
-    buttonSection:AddChild(status)
     self.status = status
+    if not notify then
+        local preview = AceGUI:Create("WMC-TextArea")
+        preview:SetHeading("Compiled preview", "current game state")
+        preview:SetNumLines(9)
+        preview:SetFullWidth(true)
+        preview:SetBarInside(true)
+        preview:SetReadOnly(true) -- selectable and copyable, not editable
+        self.editor:AddChild(preview)
+        self.preview = preview
+        self.editor:AddChild(makeSpacer(SECTION_GAP))
+
+        -- Below the preview, three captioned blocks (§13.6): Button (the
+        -- secure button's state and the output size), Forms (notes, then
+        -- one row per #IF form), State (flags, pins, then the live state as
+        -- label/value rows).
+        local buttonSection = addSection(self.editor, "Button")
+        buttonSection:AddChild(status)
+    end
 
     self.editor:AddChild(makeSpacer(SECTION_GAP))
-    local formsSection = addSection(self.editor, "Forms")
+    local formsSection = addSection(self.editor, notify and "Alerts" or "Forms")
+    if notify then
+        -- No Button block: the status (errors, unsaved changes) heads Forms.
+        formsSection:AddChild(status)
+    end
     -- Simulation notes, warnings and which form won.
     local explain = CreateLabel()
     explain:SetFullWidth(true)
@@ -2589,6 +2604,7 @@ function UI:DrawEditor(template)
     formsSection:AddChild(forms)
     self.formsGroup = forms
     self.formRowCount = nil
+    self.formRowKind = nil
     self.formWidgets = {}
     self.formRowsData = {}
 
@@ -2669,11 +2685,11 @@ end
 -- line up, and rows after the first start under the first cell rather than
 -- under the caption. Two columns, or one when a text would not fit its
 -- column (a long muted line).
-local STATE_X_SIZE = 18
+local STATE_X_SIZE = Theme.PieceSize("pin-x")
 local STATE_X_GAP = 6        -- an x -> its checkbox / text
 local STATE_BOX_SIZE = 20    -- the checkbox art
 local STATE_COLUMN_GAP = 16  -- a cell's text -> the next cell's x
-local STATE_TEXT_WIDTH = 230 -- a cell's text, in two columns
+local STATE_TEXT_WIDTH = 222 -- a cell's text, in two columns: both fit the panel (572)
 local STATE_WIDE_TEXT_WIDTH = 2 * STATE_TEXT_WIDTH + STATE_COLUMN_GAP + STATE_X_SIZE + STATE_X_GAP
 
 local function stateSpacer(width)
@@ -2751,7 +2767,8 @@ function UI:RefreshStateSection()
     local flags = addon:KnownFlags()
     local pins = addon.State:ActivePins()
     local muteRows = addon.State:MuteRows()
-    local parts = {}
+    local rival = addon:RivalPlate()
+    local parts = { rival.key, "|" }
     for _, flag in ipairs(flags) do
         table.insert(parts, flag.name .. (flag.on and "+" or "-"))
     end
@@ -2774,6 +2791,27 @@ function UI:RefreshStateSection()
 
     local flagRow = stateRow(section)
     stateCaption(flagRow, "Flags:")
+    -- The rival's plate leads, a little apart: not a flag, but switched
+    -- like one.
+    local rivalButton = makeButton(rival.text, FLAG_BUTTON_WIDTH, function()
+        addon:RivalCommand("")
+    end)
+    rivalButton:SetStyle(rival.style)
+    rivalButton:SetCallback("OnEnter", function(widget)
+        local tooltip = addon.Tooltip
+        tooltip:SetOwner(widget.frame, "ANCHOR_TOPLEFT")
+        tooltip:SetText(rival.title)
+        for _, text in ipairs(rival.lines) do
+            tooltip:AddLine(text, nil, nil, nil, true)
+        end
+        tooltip:Show()
+    end)
+    rivalButton:SetCallback("OnLeave", function()
+        addon.Tooltip:Hide()
+    end)
+    flagRow:AddChild(rivalButton)
+    flagRow:AddChild(makeGap(BUTTON_GAP + RIVAL_GAP))
+    self.rivalButton = rivalButton
     if #flags == 0 then
         local none = CreateLabel()
         none:SetText(DIM .. "none yet (use FLAG=NAME in a template)|r")
@@ -2782,14 +2820,11 @@ function UI:RefreshStateSection()
     end
     for index, flag in ipairs(flags) do
         local name = flag.name
-        -- On: the lit-lamp toggle art, gold text. Off: a plain button.
-        local text = flag.on and ("|cffffd100" .. name .. ": ON|r") or (name .. ": off")
-        local button = makeButton(text, FLAG_BUTTON_WIDTH, function()
+        -- The plate, not the words, says whether it is on.
+        local button = makeButton(name, FLAG_BUTTON_WIDTH, function()
             addon:FlagCommand(name)
         end)
-        if flag.on then
-            button:SetStyle("toggle")
-        end
+        button:SetStyle(flag.on and "flagon" or "flagoff")
         if index > 1 then
             flagRow:AddChild(makeGap(BUTTON_GAP))
         end
@@ -2852,22 +2887,35 @@ local function heightsOf(widgets)
     return total
 end
 
-local FORM_COLUMN_WIDTHS = { line = 40, prio = 36, result = 60 }
+local FORM_COLUMN_WIDTHS = { line = 40, prio = 36, result = 60, alert = 56, test = 40 }
+-- The columns before the condition.
+local FORM_COLUMNS = { { "line", "Line" }, { "prio", "Prio" }, { "result", "Result" } }
+local CONDITION_WIDTH = 0.74
+-- A notification template's (§5.20) add where each branch's alert stands
+-- and a Test link that shows it now.
+local NOTIFY_FORM_COLUMNS = { { "line", "Line" }, { "prio", "Prio" }, { "result", "Result" }, { "alert", "Alert" },
+    { "test", "" } }
+local NOTIFY_CONDITION_WIDTH = 0.58
 
-local function formCell(row, width)
-    local label = CreateLabel()
+local function formCell(row, width, kind)
+    local label = CreateLabel(kind)
     label:SetWidth(width)
     row:AddChild(label)
     return label
 end
 
 -- Form rows (Forms block): Line / Prio / Result / Condition columns. The
--- widgets are rebuilt only when the number of rows changes; otherwise their
--- texts are updated in place, so typing in the source stays cheap.
+-- widgets are rebuilt only when the number of rows (or the kind) changes;
+-- otherwise their texts are updated in place, so typing in the source stays
+-- cheap.
 function UI:RenderForms(rows, more)
     local group = self.formsGroup
     if not group then
         return
+    end
+    local columns, conditionWidth = FORM_COLUMNS, CONDITION_WIDTH
+    if self.kind == "notify" then
+        columns, conditionWidth = NOTIFY_FORM_COLUMNS, NOTIFY_CONDITION_WIDTH
     end
     self.formRowsData = rows
     local plain = {}
@@ -2877,31 +2925,52 @@ function UI:RenderForms(rows, more)
     self.formsPlain = table.concat(plain, "\n")
     local count = #rows + (more and 1 or 0)
     local rebuilt = false
-    if count ~= self.formRowCount then
+    if count ~= self.formRowCount or columns ~= self.formRowKind then
         self.formRowCount = count
+        self.formRowKind = columns
         rebuilt = true
         group:ReleaseChildren()
         self.formWidgets = {}
         self.formMoreLabel = nil
         if #rows > 0 then
             local header = stateRow(group)
-            formCell(header, FORM_COLUMN_WIDTHS.line):SetText(DIM_COLOR .. "Line|r")
-            formCell(header, FORM_COLUMN_WIDTHS.prio):SetText(DIM_COLOR .. "Prio|r")
-            formCell(header, FORM_COLUMN_WIDTHS.result):SetText(DIM_COLOR .. "Result|r")
+            for _, column in ipairs(columns) do
+                formCell(header, FORM_COLUMN_WIDTHS[column[1]]):SetText(DIM_COLOR .. column[2] .. "|r")
+            end
             local conditionHeader = CreateLabel()
-            conditionHeader:SetRelativeWidth(0.74)
+            conditionHeader:SetRelativeWidth(conditionWidth)
             conditionHeader:SetText(DIM_COLOR .. "Condition  (hover for details)|r")
             header:AddChild(conditionHeader)
         end
         for index = 1, #rows do
             local row = stateRow(group)
-            local cells = {
-                line = formCell(row, FORM_COLUMN_WIDTHS.line),
-                prio = formCell(row, FORM_COLUMN_WIDTHS.prio),
-                result = formCell(row, FORM_COLUMN_WIDTHS.result),
-            }
+            local cells = {}
+            for _, column in ipairs(columns) do
+                local key = column[1]
+                cells[key] = formCell(row, FORM_COLUMN_WIDTHS[key], key == "test" and "InteractiveLabel" or nil)
+            end
+            if cells.test then
+                cells.test:SetCallback("OnClick", function()
+                    self:TestBranch(index)
+                end)
+                cells.test:SetCallback("OnEnter", function(widget)
+                    local data = self.formRowsData and self.formRowsData[index]
+                    if not (data and data.test) then
+                        return
+                    end
+                    local tooltip = addon.Tooltip
+                    tooltip:SetOwner(widget.frame, "ANCHOR_TOPLEFT")
+                    tooltip:SetText("Test")
+                    tooltip:AddLine("Shows this branch's alert and cast bar now, as written in the source"
+                        .. " (saved or not), without its WAIT.", nil, nil, nil, true)
+                    tooltip:Show()
+                end)
+                cells.test:SetCallback("OnLeave", function()
+                    addon.Tooltip:Hide()
+                end)
+            end
             local condition = CreateLabel("InteractiveLabel")
-            condition:SetRelativeWidth(0.74)
+            condition:SetRelativeWidth(conditionWidth)
             condition:SetCallback("OnEnter", function(widget)
                 self:ShowFormTooltip(widget, index)
             end)
@@ -2927,6 +2996,10 @@ function UI:RenderForms(rows, more)
         cells.line:SetText(data.textColor .. data.line .. "|r")
         cells.prio:SetText(data.textColor .. data.prio .. "|r")
         cells.result:SetText(data.resultColor .. data.result .. "|r")
+        if cells.alert then
+            cells.alert:SetText(data.alertColor .. data.alert .. "|r")
+            cells.test:SetText(data.test and (OK_COLOR .. "Test|r") or "")
+        end
         cells.condition:SetText(data.textColor .. data.condition .. "|r")
         table.insert(labels, cells.condition)
     end
@@ -2995,6 +3068,9 @@ local function stateRows()
         if v.SPEC and v.SPEC ~= "UNKNOWN" then
             table.insert(target, "spec " .. tostring(v.SPEC))
         end
+        if v["CAST:TARGET"] then
+            table.insert(target, "casting " .. tostring(v["CAST:TARGET"]) .. " (" .. formatSchool(v["SCHOOL:TARGET"]) .. ")")
+        end
         local count = countKeys(v["AURA:TARGET"])
         if count > 0 then
             table.insert(target, auras(count))
@@ -3042,6 +3118,9 @@ local function stateRows()
     local duel = {}
     if v.DUEL_NAME then
         table.insert(duel, tostring(v.DUEL_NAME) .. (v.DUEL and (" (" .. tostring(v.DUEL) .. ")") or ""))
+        if v.RIVAL == "ARENA" or v.RIVAL == "WORLD" then
+            table.insert(duel, "rival (" .. string.lower(v.RIVAL) .. (v.DUEL_UNIT and (", " .. v.DUEL_UNIT) or "") .. ")")
+        end
         if v.DUEL_SUCCUBUS then
             table.insert(duel, "succubus " .. tostring(v.DUEL_SUCCUBUS))
         end
@@ -3209,12 +3288,17 @@ local function buildFormsNotes(parsed, explanation, simulated, buttonName)
     -- Mutes (§5.16): what they removed, and where one was kept because the
     -- branch would have been left without a macro line.
     local mutedCount = 0
-    for _, form in ipairs(parsed.forms or {}) do
+    local holders = { unpack(parsed.forms or {}) }
+    if parsed.default then
+        table.insert(holders, 1, parsed.default)
+    end
+    for _, form in ipairs(holders) do
         for _ in pairs(form.mutedLines or {}) do
             mutedCount = mutedCount + 1
         end
         if form.muteSkipped then
-            table.insert(lines, NOTE_COLOR .. "Not muted at line " .. tostring(form.line) .. ":|r "
+            table.insert(lines, NOTE_COLOR .. (form.kind == "DEFAULT" and "Not muted in #DEFAULT:|r "
+                or ("Not muted at line " .. tostring(form.line) .. ":|r "))
                 .. table.concat(form.muteSkipped, ", ") .. DIM_COLOR .. " (the branch would be empty)|r")
         end
     end
@@ -3305,6 +3389,121 @@ local function buildFormRows(explanation)
     return rows, more > 0 and more or nil
 end
 
+-- Notification templates (§5.20): every matching branch fires on its own,
+-- so a row says whether it matches, and, for the saved template as it runs
+-- (`runtime`, nil while edited, simulated or not active), where its alert
+-- stands (Notify:BranchState).
+local NOTIFY_RESULTS = {
+    matched = { "matched", OK_COLOR, "Matched: it fires when it starts matching." },
+    yields = { "yields", DIM_COLOR, "Matched, but yields to a live mode: " },
+    no = { "no", DIM_COLOR, "Not matched." },
+}
+local NOTIFY_ALERTS = {
+    fired = { "fired", OK_COLOR, "Fired: it showed its alert when it started matching." },
+    waiting = { "waiting", NOTE_COLOR, "Waiting: its WAIT runs; the alert shows unless the branch stops matching first." },
+    noted = { "noted", TEXT_COLOR, "Noted: it was already matching when the template became active (login, save,"
+        .. " enable), so it did not fire. It fires when it starts matching again." },
+}
+local NOTIFY_CONDITION_LENGTH = 44
+
+-- One entry per branch (at most EXPLAIN_MAX_FORMS), how many more, and how
+-- many match.
+local function buildNotifyRows(parsed, values, runtime)
+    local explanation = addon.Compiler.Explain(parsed, values)
+    local terms, castTerms, matching = {}, {}, 0
+    for _, match in ipairs(addon.Compiler.NotifyMatches(parsed, values)) do
+        terms[match.form] = match.term
+        castTerms[match.form] = match.castTerm
+        matching = matching + 1
+    end
+    local rows = {}
+    for index, form in ipairs(parsed.forms) do
+        if index > EXPLAIN_MAX_FORMS then
+            break
+        end
+        local row = explanation.forms[index]
+        local kind = (terms[form] and "matched") or (row.yieldedTo and "yields") or "no"
+        local result = NOTIFY_RESULTS[kind]
+        local details = { result[3] .. (kind == "yields" and tostring(row.yieldedTo) or "") }
+        local alert, alertColor = "-", DIM_COLOR
+        if not (form.notify or form.castbar) then
+            alert = "none"
+            table.insert(details, "No #NOTIFY or #CASTBAR line: this branch shows nothing.")
+        elseif not form.notify then
+            alert = "bar"
+            local runtimeForm = runtime and runtime.parsed.forms[index]
+            if runtimeForm and addon.Notify:BarShowing(runtime, runtimeForm) then
+                alertColor = OK_COLOR
+                table.insert(details, "Showing: its cast bar is up.")
+            end
+        else
+            table.insert(details, "Alert: \"" .. form.notify.text .. "\"")
+            local state = runtime and runtime.parsed.forms[index]
+                and addon.Notify:BranchState(runtime, runtime.parsed.forms[index])
+            if state then
+                alert, alertColor = NOTIFY_ALERTS[state][1], NOTIFY_ALERTS[state][2]
+                table.insert(details, NOTIFY_ALERTS[state][3])
+            end
+        end
+        if form.castbar then
+            table.insert(details, "Cast bar: " .. (form.castbar.color and ("colour " .. form.castbar.color)
+                or "the caster's class colour") .. (form.castbar.noIcon and ", no icon" or ", with the spell's icon"))
+        end
+        if row.priority ~= 0 then
+            table.insert(details, "Priority: " .. tostring(row.priority) .. " (orders alerts that show at the same moment)")
+        end
+        local condition = (row.mode and (row.mode .. ": ") or "") .. row.expression
+        local prio = row.priority ~= 0 and tostring(row.priority) or "-"
+        table.insert(rows, {
+            line = "L" .. tostring(row.line),
+            prio = prio,
+            result = result[1],
+            resultColor = result[2],
+            alert = alert,
+            alertColor = alertColor,
+            test = (form.notify or form.castbar) and true or nil,
+            notify = form.notify,
+            castbar = form.castbar,
+            term = terms[form],
+            castTerm = castTerms[form],
+            textColor = kind == "matched" and TEXT_COLOR or DIM_COLOR,
+            condition = shorten(condition, NOTIFY_CONDITION_LENGTH),
+            expression = row.expression,
+            mode = row.mode,
+            lineNumber = row.line,
+            details = details,
+            plain = "L" .. tostring(row.line) .. " " .. prio .. " " .. result[1] .. " " .. alert .. " " .. condition,
+        })
+    end
+    local more = #parsed.forms - #rows
+    return rows, more > 0 and more or nil, matching
+end
+
+-- Notes above a notification template's rows.
+local function buildNotifyNotes(parsed, matching, simulated, liveNote)
+    local lines = {}
+    if simulated then
+        table.insert(lines, NOTE_COLOR .. "Simulated state: " .. simulated .. "|r")
+        table.insert(lines, DIM_COLOR .. "Not simulated: the raid/party roster (group placeholders use your live group).|r")
+    end
+    for _, warning in ipairs(parsed.warnings or {}) do
+        table.insert(lines, WARN_COLOR .. "Warning:|r " .. warning.message)
+    end
+    if #parsed.forms == 0 then
+        table.insert(lines, DIM_COLOR .. "No branches yet: write #IF <condition>, then #NOTIFY \"text\" on the line"
+            .. " under it.|r")
+    else
+        table.insert(lines, #parsed.forms .. (#parsed.forms == 1 and " branch, " or " branches, ") .. matching
+            .. " matching")
+    end
+    if liveNote then
+        table.insert(lines, DIM_COLOR .. liveNote .. "|r")
+    end
+    table.insert(lines, DIM_COLOR .. "A branch fires when it starts matching: saving, enabling, or switching on a"
+        .. " flag that is already on fires nothing.|r")
+    return table.concat(lines, "\n")
+end
+
 -- Re-parses and re-compiles the editor's (possibly unsaved) source against
 -- the current game state. Fills the preview and the evaluation panel;
 -- returns the preview branch or nil and the error.
@@ -3346,11 +3545,18 @@ function UI:UpdateMarks(parsed, parseError, values)
         end
     else
         local explanation = addon.Compiler.Explain(parsed, values)
+        if parsed.kind == "notify" then
+            -- Every matching branch is live (§5.20): each is marked.
+            explanation = { forms = {} }
+            for _, match in ipairs(addon.Compiler.NotifyMatches(parsed, values)) do
+                table.insert(explanation.forms, { line = match.form.line, mode = match.form.mode, selected = true })
+            end
+        end
         local modeLines = {}
         for _, mode in ipairs(parsed.modes or {}) do
             modeLines[mode.name] = mode.lineNumber
         end
-        for _, form in ipairs(parsed.forms) do
+        for _, form in ipairs({ parsed.default or {}, unpack(parsed.forms) }) do
             for line in pairs(form.mutedLines or {}) do
                 mutedLines[line] = true
             end
@@ -3416,12 +3622,12 @@ function UI:ResolvePreviewAs()
 end
 
 -- The note under the line (error in red, hint, or what is simulated) and
--- the preview box's section tab.
+-- the preview box's heading.
 function UI:UpdatePreviewAsUI(simulated)
-    local label = simulated and "Preview (simulated)" or "Compiled preview (current game state)"
+    local label = simulated and "Preview" or "Compiled preview"
     if self.preview and label ~= self.previewLabelText then
         self.previewLabelText = label
-        self.preview:SetSectionTab(label)
+        self.preview:SetHeading(label, simulated and "simulated" or "current game state")
     end
     if not self.previewAsNote then
         return
@@ -3432,7 +3638,9 @@ function UI:UpdatePreviewAsUI(simulated)
     elseif self.previewHint then
         note = NOTE_COLOR .. self.previewHint .. "|r"
     elseif simulated then
-        note = NOTE_COLOR .. "Simulated: " .. simulated .. " (the button is not affected)|r"
+        local affected = "the button is"
+        affected = self.kind == "notify" and "alerts are" or affected
+        note = NOTE_COLOR .. "Simulated: " .. simulated .. " (" .. affected .. " not affected)|r"
     end
     self.previewAsNote:SetText(note)
 end
@@ -3464,7 +3672,7 @@ function UI:PreviewThisMode()
         self:SetPreviewAs(self.previewAs or "", "Open a mode's tab first, then press \"This mode\".")
         return
     end
-    local parsed = addon.Compiler.Parse(self:GetEditorSource())
+    local parsed = self:Parse(self:GetEditorSource())
     local mode
     for _, candidate in ipairs(parsed and parsed.modes or {}) do
         if candidate.name == segment.name then
@@ -3489,21 +3697,24 @@ function UI:PreviewThisMode()
 end
 
 function UI:RefreshPreviewFromSource()
-    if not self.source or not self.preview then
+    if not self.source or not (self.preview or self.kind == "notify") then
         return nil
     end
     local base, info, simulated = self:ResolvePreviewAs()
     self.previewSimulated = simulated and true or false
     self:UpdatePreviewAsUI(simulated)
+    if self.kind == "notify" then
+        return self:RefreshNotifyFromSource(base, info, simulated)
+    end
     local parsed, parseError = addon.Compiler.Parse(self:GetEditorSource())
     if parsed then
         addon.Compiler.ApplyMutes(parsed, addon:MuteTable())
-        local shown = self.window and self.window.frame:IsShown()
+        local shown = self:EditorShown()
         addon:SetEditorGroupAuras(shown and addon.Compiler.UsesPlaceholderAuras(parsed))
     end
     if not parsed then
         self.previewText = ""
-        self.preview:SetText("")
+        self.preview:SetText(parseError and (ERROR_COLOR .. parseError:gsub("|", "||") .. "|r") or "")
         self.previewMeasure = nil
         if self.explainLabel then
             self.explainLabel:SetText(" ")
@@ -3530,10 +3741,83 @@ function UI:RefreshPreviewFromSource()
     return branch
 end
 
+-- A notification template's Forms block (§5.20): its branches against the
+-- live (or simulated) state. Returns nil, or nil and the parse error.
+function UI:RefreshNotifyFromSource(base, info, simulated)
+    local parsed, parseError = self:Parse(self:GetEditorSource())
+    if not parsed then
+        if self.explainLabel then
+            self.explainLabel:SetText(" ")
+        end
+        self:RenderForms({})
+        self:UpdateMarks(nil, parseError)
+        return nil, parseError
+    end
+    local shown = self:EditorShown()
+    addon:SetEditorGroupAuras(shown and addon.Compiler.UsesPlaceholderAuras(parsed))
+    local values = addon:CompileValuesFor(parsed, base, info)
+    local runtime, liveNote
+    local saved = not self.editingDraft and self.selectedName
+    if saved and simulated then
+        liveNote = "Alert: for the live state only, not the simulated one."
+    elseif saved and self:IsEditorDirty() then
+        liveNote = "Alert: for the saved version; save to see this one's."
+    elseif saved then
+        runtime = addon.Notify.byId[addon:TemplateId(self.selectedScope, self.selectedName)]
+        if not (runtime and runtime.parsed and #runtime.parsed.forms == #parsed.forms) then
+            runtime = nil
+        end
+    end
+    local rows, more, matching = buildNotifyRows(parsed, values, runtime)
+    if self.explainLabel then
+        self.explainLabel:SetText(nonEmpty(buildNotifyNotes(parsed, matching, simulated, liveNote)))
+    end
+    self:RenderForms(rows, more)
+    self:UpdateMarks(parsed, nil, values)
+    return nil
+end
+
+-- A Forms row's Test: the branch's alert and cast bar, now.
+function UI:TestBranch(index)
+    local data = self.formRowsData and self.formRowsData[index]
+    if data and data.notify then
+        addon.Notify:Test(data.notify, data.term)
+    end
+    if data and data.castbar then
+        addon.Notify:TestBar(data.castbar, data.castTerm)
+    end
+end
+
+-- A notification template's status: errors, whether it runs here, unsaved
+-- changes.
+function UI:RefreshNotifyStatus(previewError)
+    local lines = {}
+    if previewError then
+        table.insert(lines, ERROR_COLOR .. "Error: " .. previewError .. "|r")
+    end
+    if self.selectedName and not self.editingDraft then
+        local template = addon.Notify.byId[addon:TemplateId(self.selectedScope, self.selectedName)]
+        if not template then
+            table.insert(lines, DIM_COLOR .. "Not active on this character (disabled or another class): nothing fires.|r")
+        elseif template.error and template.error ~= previewError then
+            table.insert(lines, ERROR_COLOR .. "Saved template: " .. template.error .. "|r")
+        end
+    end
+    if self:IsEditorDirty() then
+        table.insert(lines, NOTE_COLOR .. (self.editingDraft and "Not created yet." or "Unsaved changes.") .. "|r")
+    end
+    self.status:SetText(nonEmpty(table.concat(lines, "\n")))
+    self:FitEditor()
+end
+
 -- Status line: the preview's result, then (for saved templates) the live
 -- secure button's state, then an unsaved-changes note.
 function UI:RefreshStatus(previewBranch, previewError)
     if not self.status then
+        return
+    end
+    if self.kind == "notify" then
+        self:RefreshNotifyStatus(previewError)
         return
     end
     local lines = {}
@@ -3619,7 +3903,7 @@ end)
 -- the evaluation panel and the secure-button status so the editor always
 -- mirrors what the secure button actually compiled to.
 function UI:RefreshSelected()
-    if not self.window or not self.window.frame:IsShown() then
+    if not self:EditorShown() then
         return
     end
     self:RefreshStateSection()
@@ -3637,6 +3921,9 @@ function UI:SaveSelected()
     local draftIcon, draftCategory = self.draftIcon, self.draftCategory
     local name = self.nameBox:GetText()
     self:AutoAddWatches(true)
+    if self.kind == "notify" then
+        return self:SaveNotify(name, wasDraft, draftIcon, draftCategory)
+    end
     local ok, errorMessage = addon:SaveTemplate(
         self.selectedScope,
         name,
@@ -3665,8 +3952,13 @@ function UI:SaveSelected()
         self:SetStatus("Saved, but compilation failed: " .. errorMessage, NOTE_COLOR)
         return true, errorMessage
     end
-    -- Warnings go to chat once per save (the editor shows them all).
-    local parsed = addon.Compiler.Parse(self:GetEditorSource())
+    self:PrintWarnings()
+    return true
+end
+
+-- Warnings go to chat once per save (the editor shows them all).
+function UI:PrintWarnings()
+    local parsed = self:Parse(self:GetEditorSource())
     local warnings = parsed and parsed.warnings or {}
     for index, warning in ipairs(warnings) do
         if index > MAX_CHAT_WARNINGS then
@@ -3675,6 +3967,30 @@ function UI:SaveSelected()
         end
         addon:Print(self.selectedName .. ": " .. warning.message)
     end
+end
+
+-- SaveSelected for a notification template (§5.20).
+function UI:SaveNotify(name, wasDraft, draftIcon, draftCategory)
+    local scope = self.selectedScope
+    local record, message = addon.Notify:Save(scope, name, self:GetEditorSource(),
+        not wasDraft and self.selectedName or nil, self.enabledValue, wasDraft)
+    if not record then
+        self:SetStatus("Error: " .. message, ERROR_COLOR)
+        return false, message
+    end
+    if wasDraft then
+        record.icon = draftIcon
+        local categories = addon:CategoryStore("notify")[scope]
+        if draftCategory and categories and categories[draftCategory] then
+            record.category = draftCategory
+        end
+    end
+    self:Select(scope, record.name, "notify")
+    if message then
+        self:SetStatus("Saved, but it has an error: " .. message, NOTE_COLOR)
+        return true, message
+    end
+    self:PrintWarnings()
     return true
 end
 
@@ -3683,34 +3999,46 @@ function UI:DeleteSelected()
         return
     end
     Dialog:Show("WMC_DELETE_TEMPLATE", self.selectedName,
-        { scope = self.selectedScope, name = self.selectedName })
+        { scope = self.selectedScope, name = self.selectedName, kind = self.kind })
 end
 
-function UI:DeleteTemplateConfirmed(scope, name)
-    local ok, errorMessage = addon:DeleteTemplate(scope, name)
+function UI:DeleteTemplateConfirmed(scope, name, kind)
+    local ok, errorMessage = addon:DeleteTemplate(scope, name, kind)
     if not ok then
         self:SetStatus("Error: " .. errorMessage, ERROR_COLOR)
         return
     end
-    if self.selectedScope == scope and self.selectedName == name then
+    if self.kind == kind and self.selectedScope == scope and self.selectedName == name then
         self.selectedName = nil
         self:NewTemplate()
     end
     self:RefreshList()
 end
 
+-- What the Bind selected key binds (Keys:BindSelected): kind, id, name;
+-- or nil, nil, nil and why not.
+function UI:KeyTarget()
+    if self.kind then
+        return nil, nil, nil, "notification templates have no keys."
+    end
+    if not self.selectedName or self.editingDraft then
+        return nil, nil, nil, "save the template first."
+    end
+    return "template", addon:TemplateId(self.selectedScope, self.selectedName), self.selectedName
+end
+
 function UI:DuplicateSelected()
     if self.editingDraft or not self.selectedName then
         return
     end
-    local scope, name = self.selectedScope, self.selectedName
+    local scope, name, kind = self.selectedScope, self.selectedName, self.kind
     self:Guard(function()
-        local newName, errorMessage = addon:DuplicateTemplate(scope, name)
+        local newName, errorMessage = addon:DuplicateTemplate(scope, name, kind)
         if not newName then
             self:SetStatus("Error: " .. errorMessage, ERROR_COLOR)
             return
         end
-        self:Select(scope, newName)
+        self:Select(scope, newName, kind)
         self:SetStatus("Duplicated as " .. newName .. ".", OK_COLOR)
     end)
 end
@@ -3725,15 +4053,16 @@ function UI:MoveSelected(newScope)
             self.moveDropdown:SetValue(scope)
         end
     end
+    local kind = self.kind
     self:Guard(function()
-        local ok, errorMessage = addon:MoveTemplate(scope, name, newScope)
+        local ok, errorMessage = addon:MoveTemplate(scope, name, newScope, kind)
         if not ok then
             revert()
             self:SetStatus("Error: " .. errorMessage, ERROR_COLOR)
             return
         end
-        -- SaveTemplate already selected it in its new scope.
-        self:Select(newScope, name)
+        -- SaveTemplate already selected a macro template in its new scope.
+        self:Select(newScope, name, kind)
         self:SetStatus("Moved to " .. newScope .. ".", OK_COLOR)
     end, revert)
 end
@@ -3774,7 +4103,8 @@ end
 --[[-----------------------------------------------------------------------------
 Export / import window: a smaller window in the popups' look (Theme.POPUP_FRAMES).
 -------------------------------------------------------------------------------]]
-local TEXT_BUTTON_GAP = 6 -- between the box and the buttons under it
+local TEXT_BUTTON_GAP = 14 -- between the box and the buttons under it
+local TEXT_HEAD = 24 -- the line over the box
 
 function UI:GetTextWindow()
     if self.textWindow then
@@ -3794,20 +4124,35 @@ function UI:GetTextWindow()
         table.insert(UISpecialFrames, "WMCTextWindow")
     end
 
+    local content = window.content
+    -- What the text is, and what to press, in a line over the box.
+    local name = content:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalLarge")
+    name:SetPoint("LEFT", content, "TOPLEFT", 0, -9)
+    name:SetJustifyH("LEFT")
+    name:SetHeight(TEXT_HEAD)
+    name:SetTextColor(unpack(Theme.colors.ink))
+    local hint = content:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
+    hint:SetTextColor(unpack(Theme.colors.dim))
+    window:AddChild(makeSpacer(TEXT_HEAD))
     local box = AceGUI:Create("WMC-TextArea")
     box:SetFullWidth(true)
     box:SetNumLines(17)
+    box:SetBarInside(true)
     window:AddChild(box)
 
-    -- Close at the bottom, its right edge on the box's (not the scrollbar's
-    -- column); Import, when shown, left of it.
-    local closeButton = makeButton("Close", 140, function()
+    -- Close at the bottom, its right edge on the box's; Import, when shown,
+    -- left of it.
+    local closeButton = makeButton("Close", 110, function()
         window:Hide()
     end)
-    local importButton = makeButton("Import", 140, function()
-        self:ImportText(box:GetText())
+    local importButton = makeButton("Import", 110, function()
+        local onImport = self.textWindow.onImport
+        if onImport then
+            onImport(box:GetText())
+        else
+            self:ImportText(box:GetText())
+        end
     end)
-    local content = window.content
     closeButton.frame:SetParent(content)
     closeButton.frame:ClearAllPoints()
     closeButton.frame:SetPoint("TOPRIGHT", box.box, "BOTTOMRIGHT", 0, -TEXT_BUTTON_GAP)
@@ -3817,14 +4162,50 @@ function UI:GetTextWindow()
     closeButton.frame:Show()
     window:AddChild(makeSpacer(TEXT_BUTTON_GAP + closeButton.frame:GetHeight()))
 
-    self.textWindow = { window = window, box = box, importButton = importButton, closeButton = closeButton }
+    self.textWindow = { window = window, box = box, name = name, hint = hint, importButton = importButton,
+        closeButton = closeButton }
     return self.textWindow
 end
 
-local function showTextWindow(self, title, label, text, importing)
+-- Centred on `owner` (on whole pixels when placed); a drag moves it from
+-- there as before. -> the top and left it was given, or nil.
+local function centreOn(window, owner)
+    local x, y
+    if owner.GetCenter then
+        x, y = owner:GetCenter()
+    end
+    if not (x and y) then
+        return nil
+    end
+    local frame = window.frame
+    local ratio = owner:GetEffectiveScale() / frame:GetEffectiveScale()
+    local status = window.status or window.localstatus
+    status.top = y * ratio + frame:GetHeight() / 2
+    status.left = x * ratio - frame:GetWidth() / 2
+    window:ApplyStatus()
+    return { top = status.top, left = status.left }
+end
+
+-- title: the window's; name: what is exported (nil: nothing named); hint: what
+-- to press. importing: true (the templates' import), a function(text) (another
+-- import: the Macro Bank's), or false (an export to copy). owner: the
+-- frame it goes above and opens centred on (nil: the main window; it opens
+-- where it was left, except that a place given by an owner and not
+-- dragged since goes back to the screen's centre).
+local function showTextWindow(self, title, name, hint, text, importing, owner)
     local tw = self:GetTextWindow()
-    tw.window:SetTitle(unpack(type(title) == "table" and title or { title }))
-    tw.box:SetLabel(label)
+    tw.onImport = type(importing) == "function" and importing or nil
+    tw.window:SetTitle(title)
+    tw.name:SetText(name or "")
+    tw.hint:SetText(hint or "")
+    tw.hint:ClearAllPoints()
+    if name then
+        tw.hint:SetPoint("RIGHT", tw.window.content, "TOPRIGHT", 0, -9)
+        -- a long name is cut short of the hint
+        tw.name:SetPoint("RIGHT", tw.hint, "LEFT", -12, 0)
+    else
+        tw.hint:SetPoint("LEFT", tw.window.content, "TOPLEFT", 0, -9)
+    end
     tw.box:SetText(text or "")
     if importing then
         tw.importButton.frame:Show()
@@ -3832,9 +4213,19 @@ local function showTextWindow(self, title, label, text, importing)
         tw.importButton.frame:Hide()
     end
     tw.window:Show()
+    local status = tw.window.status or tw.window.localstatus
+    if owner then
+        tw.centred = centreOn(tw.window, owner)
+    elseif tw.centred then
+        if status.top == tw.centred.top and status.left == tw.centred.left then
+            status.top, status.left = nil, nil
+            tw.window:ApplyStatus()
+        end
+        tw.centred = nil
+    end
     -- Float above the main window and its frame art (both live in
-    -- FULLSCREEN_DIALOG; the main window's pipes are at its level + 20).
-    local main = self.window and self.window.frame
+    -- FULLSCREEN_DIALOG; the main window's frame is at its level + 20).
+    local main = owner or (self.window and self.window.frame)
     tw.window.frame:SetFrameLevel((main and main:GetFrameLevel() or 100) + 50)
     tw.box.editBox:SetFocus()
     if not importing then
@@ -3842,31 +4233,41 @@ local function showTextWindow(self, title, label, text, importing)
     end
 end
 
+-- For the Macro Bank (Bank/UI.lua): the same window, its own import.
+function UI:ShowTextWindow(title, name, hint, text, onImport, owner)
+    showTextWindow(self, title, name, hint, text, onImport or false, owner)
+end
+
+function UI:HideTextWindow()
+    if self.textWindow then
+        self.textWindow.window:Hide()
+    end
+end
+
 function UI:ExportSelected()
     if self.editingDraft or not self.selectedName then
         return
     end
-    local text = addon:ExportTemplates({ { scope = self.selectedScope, name = self.selectedName } })
-    showTextWindow(self, { "Export " .. self.selectedName, self.selectedName }, "Copy this text (Ctrl+C)", text, false)
+    local text = addon:ExportTemplates({ { scope = self.selectedScope, name = self.selectedName, kind = self.kind } })
+    showTextWindow(self, "Export", self.selectedName, "Copy this text (Ctrl+C)", text, false)
 end
 
 function UI:ExportScope()
-    local values = addon.db and addon.db.templates[self.selectedScope] or {}
+    local values = self:Records(self.selectedScope)
     local entries = {}
     for _, name in ipairs(sortedKeys(values)) do
-        table.insert(entries, { scope = self.selectedScope, name = name })
+        table.insert(entries, { scope = self.selectedScope, name = name, kind = self.kind })
     end
     if #entries == 0 then
         self:SetStatus("Nothing to export in this class.", NOTE_COLOR)
         return
     end
-    -- the class and the count alone when the whole title won't fit the plaque
     local scope = className(self.selectedScope) .. " (" .. #entries .. ")"
-    showTextWindow(self, { "Export " .. scope, scope }, "Copy this text (Ctrl+C)", addon:ExportTemplates(entries), false)
+    showTextWindow(self, "Export", scope, "Copy this text (Ctrl+C)", addon:ExportTemplates(entries), false)
 end
 
 function UI:OpenImport()
-    showTextWindow(self, "Import templates", "Paste exported text (Ctrl+V), then press Import", "", true)
+    showTextWindow(self, "Import templates", nil, "Paste exported text (Ctrl+V), then press Import", "", true)
 end
 
 function UI:ImportText(text)
@@ -3875,13 +4276,13 @@ function UI:ImportText(text)
         addon:Print("Import failed: " .. errorMessage)
         return
     end
-    local imported, lastScope, lastName = 0, nil, nil
+    local imported, lastScope, lastName, lastKind = 0, nil, nil, nil
     for _, result in ipairs(results) do
         if result.error then
             addon:Print("Import of " .. tostring(result.originalName) .. " failed: " .. result.error)
         else
             imported = imported + 1
-            lastScope, lastName = result.scope, result.name
+            lastScope, lastName, lastKind = result.scope, result.name, result.kind
             if result.name ~= result.originalName then
                 addon:Print("Imported " .. result.originalName .. " as " .. result.name .. " (name was taken).")
             else
@@ -3893,7 +4294,7 @@ function UI:ImportText(text)
         self.textWindow.window:Hide()
     end
     if lastName then
-        self:Select(lastScope, lastName)
+        self:Select(lastScope, lastName, lastKind)
         self:SetStatus("Imported " .. imported .. " template(s).", OK_COLOR)
     end
 end

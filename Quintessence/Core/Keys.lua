@@ -1,11 +1,12 @@
 local addon = WMacroCompiler
 
 --[[-----------------------------------------------------------------------------
-Keys (addon.Keys): templates and bank macros bound to keys, without a macro
-slot (keybinds-plan.md).
+Keys (addon.Keys): templates, bank macros, flags and the addon's own
+actions bound to keys, without a macro slot.
 
-WMacroCompilerDB.keys[level][key] = { kind = "template" | "macro",
-                                      id = <template id> | <bank id> }
+WMacroCompilerDB.keys[level][key] = { kind = "template" | "macro" | "flag" | "action",
+                                      id = <template id> | <bank id> | <flag name>
+                                           | <action: Keys.ACTIONS> }
   level  "ALL" (every character), a class ("ROGUE": every rogue) or a class
          and spec ("ROGUE:SUBTLETY": rogues in Subtlety, the spec as
          PLAYER_SPEC has it). On one key the most specific level wins.
@@ -14,7 +15,14 @@ WMacroCompilerDB.keys[level][key] = { kind = "template" | "macro",
 An item has at most one key per level; a key at a
 level has one item. Where an item can be bound follows where it lives: a
 General template or bank macro at any level, a class one at its class's
-levels only.
+levels only. A flag or an action belongs to no class.
+
+A flag's key toggles it as /qmc flag NAME does; an action's runs it
+(BIND_SELECTED: the key prompt for the template or bank macro selected in
+the window on top; RIVAL: /qmc rival, mark the target or end the rival). Each clicks a plain button of ours, Quintessence<id>.
+
+WMacroCompilerDB.keysOff["Name-Realm"] = true: this character's keys are
+off (no override bindings at all); the list keeps them.
 
 The bindings are override bindings on our own frame (SetOverrideBindingClick),
 priority ones: action bar addons (ElvUI) put their keys on as override
@@ -48,6 +56,10 @@ AnyDown).
   Keys:HomeOf(kind, id)       -> its class, nil for General
   Keys:Entries()              -> the key list's rows (KeyList.lua)
   Keys:ClearAt(level, key)    removes that one
+  Keys.GameAction(key)        -> what the game has on a key, or nil
+  Keys.GameCommand(key)       -> the same as the client's command
+  Keys.CommandText(command)   -> a command's name
+  Keys.IsOwn(command)         whether it clicks a button of Quintessence's
   Keys:Report()               -> the lines /qmb keys print prints
   Keys:Apply()                sets the override bindings for this character
   Keys:TemplateChanged(oldId, newId) a template renamed, moved or deleted
@@ -60,6 +72,9 @@ AnyDown).
                               ALL key goes to a class item's class) ->
                               how many moved
   Keys:MacroDeleted(id)       a bank macro deleted: its keys and its button
+  Keys:IsOn(), :SetOn(on)     this character's keys on or off
+  Keys.ACTIONS, Keys.ActionName(id), Keys.FlagItemName(name)
+  Keys:BindSelected()         the BIND_SELECTED action
 -------------------------------------------------------------------------------]]
 local Keys = {}
 addon.Keys = Keys
@@ -68,6 +83,22 @@ local owner = CreateFrame("Frame")
 Keys.owner = owner
 
 local MODIFIERS = { "ALT", "CTRL", "SHIFT" }
+
+-- What can be held with a key, as the client writes it.
+Keys.COMBINATIONS = { "", "SHIFT-", "CTRL-", "ALT-", "CTRL-SHIFT-", "ALT-SHIFT-", "ALT-CTRL-", "ALT-CTRL-SHIFT-" }
+
+-- The addon's own actions a key can run, in the list's order.
+Keys.ACTIONS = { "BIND_SELECTED", "RIVAL" }
+local ACTION_NAMES = { BIND_SELECTED = "Bind selected", RIVAL = "Rival" }
+
+function Keys.ActionName(id)
+    return ACTION_NAMES[id] or id
+end
+
+-- What a flag is called where it stands alone (the prompt, "It was ...'s").
+function Keys.FlagItemName(name)
+    return "Flag " .. name
+end
 
 local function db()
     return addon.db and addon.db.keys
@@ -108,11 +139,19 @@ function Keys.Normalize(text)
     if text == "" then
         return nil
     end
+    -- The minus key is named by the sign that joins the modifiers: "CTRL--".
+    local minus = text == "-" or text:sub(-2) == "--"
+    if minus then
+        text = text:sub(1, -2)
+    end
     local parts = {}
     for part in (text .. "-"):gmatch("(.-)%-") do
         parts[#parts + 1] = part
     end
     local base = table.remove(parts)
+    if minus then
+        base = "-"
+    end
     if not base or base == "" then
         return nil
     end
@@ -213,14 +252,51 @@ local function itemName(entry)
     if entry.kind == "template" then
         local _, _, name = templateOf(entry.id)
         return name or entry.id
+    elseif entry.kind == "flag" then
+        return Keys.FlagItemName(entry.id)
+    elseif entry.kind == "action" then
+        return Keys.ActionName(entry.id)
     end
     local record = macroOf(entry.id)
     return record and record.name or tostring(entry.id)
 end
 
+-- A flag's or an action's button: plain, made on first use.
+local actionButtons = {}
+
+local function runAction(id)
+    if id == "BIND_SELECTED" then
+        Keys:BindSelected()
+    elseif id == "RIVAL" then
+        addon:RivalCommand("")
+    end
+end
+
+local function actionButton(kind, id)
+    local name = "Quintessence" .. (kind == "flag" and ("Flag_" .. id) or id)
+    if not actionButtons[name] then
+        local button = CreateFrame("Button", name, UIParent)
+        button:Hide()
+        button:SetScript("OnClick", function()
+            if kind == "flag" then
+                addon:FlagCommand(id)
+            else
+                runAction(id)
+            end
+        end)
+        actionButtons[name] = button
+    end
+    return name
+end
+
 -- The button a key clicks on this character, or nil (the item is gone,
 -- disabled, or another class's).
 local function buttonOf(entry)
+    if entry.kind == "flag" then
+        return addon.Compiler.ValidFlagName(entry.id) and actionButton("flag", entry.id) or nil
+    elseif entry.kind == "action" then
+        return ACTION_NAMES[entry.id] and actionButton("action", entry.id) or nil
+    end
     if entry.kind == "template" then
         local record, scope, name = templateOf(entry.id)
         if record and record.enabled ~= false and (scope == "GENERAL" or scope == playerClass()) then
@@ -240,7 +316,11 @@ end
 
 -- The class an item belongs to (nil: General), and whether it exists.
 local function homeOf(kind, id)
-    if kind == "template" then
+    if kind == "flag" then
+        return nil, addon.Compiler.ValidFlagName(id) ~= nil
+    elseif kind == "action" then
+        return nil, ACTION_NAMES[id] ~= nil
+    elseif kind == "template" then
         local record, scope = templateOf(id)
         if not record then
             return nil, false
@@ -285,6 +365,9 @@ function Keys:Apply()
     self.pending = false
     self.appliedSpec = playerSpec()
     ClearOverrideBindings(owner)
+    if not self:IsOn() then
+        return
+    end
     for key, found in pairs(effective()) do
         local button = buttonOf(found.entry)
         if button then
@@ -305,6 +388,31 @@ local function refreshLists()
     if addon.KeyList and addon.KeyList:IsShown() then
         addon.KeyList:Reload()
     end
+    addon.Settings:Refresh()
+end
+
+local function characterKey()
+    return addon.Bank.CharacterKey()
+end
+
+function Keys:IsOn()
+    local off = addon.db and addon.db.keysOff
+    return not (off and off[characterKey()])
+end
+
+-- Every key of this character off (none bound, the list kept) or on again;
+-- in combat the bindings follow at its end.
+function Keys:SetOn(on)
+    if not addon.db then
+        return
+    end
+    addon.db.keysOff = addon.db.keysOff or {}
+    addon.db.keysOff[characterKey()] = (not on) or nil
+    if not next(addon.db.keysOff) then
+        addon.db.keysOff = nil
+    end
+    self:Apply()
+    refreshLists()
 end
 
 function Keys:CombatEnded()
@@ -578,17 +686,64 @@ function Keys:MacroDeleted(id)
     end
 end
 
+function Keys.IsOwn(command)
+    return (command:find("^CLICK WMC_") or command:find("^CLICK QMB%d") or command:find("^CLICK Quintessence")) ~= nil
+end
+
+-- A command by its name in the client's list, else what it says itself:
+-- the spell, the item, the macro or the button. ElvUI's bars past the
+-- game's have no name there.
+function Keys.CommandText(command)
+    local name = GetBindingText and GetBindingText(command, "BINDING_NAME_")
+    if name and name ~= "" and name ~= command then
+        return name
+    end
+    local button = command:match("^CLICK (.-):[^:]*$") or command
+    local bar, number = button:match("^ELVUIBAR(%d+)BUTTON(%d+)$")
+    if not bar then
+        bar, number = button:match("^EXTRABAR(%d+)BUTTON(%d+)$")
+    end
+    if not bar then
+        bar, number = button:match("^ElvUI_Bar(%d+)Button(%d+)$")
+    end
+    if bar then
+        return "ElvUI Bar " .. bar .. ", Button " .. number
+    end
+    return command:match("^SPELL (.+)$") or command:match("^ITEM (.+)$") or command:match("^MACRO (.+)$") or button
+end
+
 -- What the player's own bindings have on a key ("Action Button 3"), or nil.
 function Keys.BlizzardAction(key)
     local action = GetBindingAction and GetBindingAction(key)
-    if not action or action == "" then
+    return action and action ~= "" and Keys.CommandText(action) or nil
+end
+
+-- What a key does when it isn't one of ours: the player's own binding, or
+-- what another addon has put over it where there is none (ElvUI's sixth
+-- bar); nil: nothing. Ours are left out by their buttons: one just removed
+-- in combat is still set until its end.
+function Keys.GameCommand(key)
+    if not GetBindingAction then
         return nil
     end
-    local name = GetBindingText and GetBindingText(action, "BINDING_NAME_")
-    return (name and name ~= "") and name or action
+    local command = GetBindingAction(key)
+    if not command or command == "" then
+        command = GetBindingAction(key, true)
+        if not command or command == "" or Keys.IsOwn(command) then
+            return nil
+        end
+    end
+    return command
+end
+
+function Keys.GameAction(key)
+    local command = Keys.GameCommand(key)
+    return command and Keys.CommandText(command) or nil
 end
 
 local DIM = addon.Theme.ShadeCode(0.53)
+
+Keys.KIND_ORDER = { template = 1, macro = 2, action = 3, flag = 4 }
 
 -- F2 before F10: the numbers in a key compared by value.
 local function sortable(key)
@@ -598,7 +753,8 @@ end
 -- The keys that can apply on this character (every character's, its
 -- class's, its class's specs'), templates first, each sorted by key:
 -- { key, kind, id, name, level, note (what it's doing here, or nil),
--- inEffect, problem (its item disabled or gone) }.
+-- inEffect, problem (its item disabled or gone), winner (what has the key
+-- here instead: an item, or for the same one "Subtlety's") }.
 function Keys:Entries()
     local keys = db() or {}
     local class = playerClass()
@@ -614,7 +770,12 @@ function Keys:Entries()
                 if level:find(":") and level ~= specLevel then
                     row.note = "not this spec"
                 elseif not row.inEffect then
-                    row.note = "replaced by " .. Keys.LevelName(here[key].level) .. "'s"
+                    local level = Keys.LevelName(here[key].level) .. "'s"
+                    row.note = "replaced by " .. level
+                    row.winner = itemName(here[key].entry)
+                    if row.winner == row.name then
+                        row.winner = level
+                    end
                 elseif not buttonOf(entry) then
                     local _, exists = homeOf(entry.kind, entry.id)
                     row.note, row.problem = exists and "off" or "gone", true
@@ -628,7 +789,7 @@ function Keys:Entries()
     end
     table.sort(rows, function(a, b)
         if a.kind ~= b.kind then
-            return a.kind == "template"
+            return Keys.KIND_ORDER[a.kind] < Keys.KIND_ORDER[b.kind]
         end
         if a.key ~= b.key then
             return sortable(a.key) < sortable(b.key)
@@ -649,12 +810,13 @@ function Keys:ClearAt(level, key)
     end
 end
 
-local KIND_HEADINGS = { template = "Templates", macro = "Macros" }
+local KIND_HEADINGS = { template = "Templates", macro = "Macros", action = "Quintessence", flag = "Flags" }
 
 function Keys:Report()
     local class, spec = playerClass(), playerSpec()
     local lines = { "Key bindings (" .. addon.Bank.SectionName(class or "?")
-        .. (spec and (", " .. addon.BankUI.SpecName(spec)) or "") .. "):" }
+        .. (spec and (", " .. addon.BankUI.SpecName(spec)) or "") .. ")"
+        .. (self:IsOn() and ":" or ", all off (/qmb keys on):") }
     local rows = self:Entries()
     if #rows == 0 then
         lines[#lines + 1] = "  None yet: right-click a template, or a macro in the bank."
@@ -686,7 +848,9 @@ end
 local SCOPE_WORDS = { all = "ALL", class = "CLASS", spec = "SPEC" }
 
 -- /qmb keys (the list), /qmb keys print (into the chat), /qmb keys import
--- (BindPad's, Bank/BindPad.lua),
+-- (BindPad's, Bank/BindPad.lua), /qmb keys blizzard (the game's own window,
+-- Bank/Takeover.lua), /qmb keys on | off | toggle (all of this
+-- character's keys),
 -- /qmb keys bind <template> <key> [all | class | spec],
 -- /qmb keys clear <template> [all | class | spec]
 function Keys:Command(rest)
@@ -705,6 +869,15 @@ function Keys:Command(rest)
         return
     elseif command == "import" then
         addon.BindPad:Run()
+        return
+    elseif command == "blizzard" then
+        addon.Takeover:OpenBlizzardKeys()
+        return
+    elseif (command == "on" or command == "off" or command == "toggle") and args == "" then
+        local on = command == "on" or (command == "toggle" and not self:IsOn())
+        self:SetOn(on)
+        addon:Print("Key bindings " .. (on and "on" or "off") .. "."
+            .. (addon:IsInCombat() and " It takes effect when combat ends." or ""))
         return
     end
     local name, key, word = args:match("^(%S+)%s*(%S*)%s*(%S*)$")
@@ -732,7 +905,24 @@ function Keys:Command(rest)
         addon:Print("No template named '" .. name .. "' here (General's or your class's).")
     else
         addon:Print("Keys: /qmb keys (the list), /qmb keys print (into the chat), /qmb keys import (BindPad's),"
+            .. " /qmb keys blizzard (the game's own window), /qmb keys on | off | toggle,"
             .. " /qmb keys bind <template> <key> [all | class | spec],"
             .. " /qmb keys clear <template> [all | class | spec].")
     end
+end
+
+-- The BIND_SELECTED action: the key prompt for what is selected on the page
+-- shown, the Compiler's or the bank's; else why not.
+function Keys:BindSelected()
+    local target = addon.UI:EditorShown() and addon.UI or addon.BankUI:IsShown() and addon.BankUI
+    if not target then
+        addon:Print("Bind selected: open the Compiler or Macros page and select a template or a macro.")
+        return
+    end
+    local kind, id, name, why = target:KeyTarget()
+    if not kind then
+        addon:Print("Bind selected: " .. why)
+        return
+    end
+    addon.KeyPrompt:Open(kind, id, name, target.window.frame)
 end

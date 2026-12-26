@@ -18,6 +18,39 @@ local classSpecs = {
 -- (the bank's loadout rules offer a class's specs: Bank/Settings.lua)
 State.CLASS_SPECS = classSpecs
 
+local schoolNames = {
+    [1] = "PHYSICAL",
+    [2] = "HOLY",
+    [4] = "FIRE",
+    [8] = "NATURE",
+    [16] = "FROST",
+    [32] = "SHADOW",
+    [64] = "ARCANE",
+}
+
+-- A combat-log school mask as a set of school names: { FROST = true } for
+-- Frostbolt, { FROST = true, FIRE = true } for Frostfire Bolt (mask 20).
+-- Memoized per mask so the same table is reused (cheap change detection by
+-- identity). nil for a missing/zero mask.
+local schoolSetCache = {}
+local function schoolSet(mask)
+    if type(mask) ~= "number" or mask <= 0 then
+        return nil
+    end
+    local cached = schoolSetCache[mask]
+    if cached ~= nil then
+        return cached or nil
+    end
+    local set
+    for bit, name in pairs(schoolNames) do
+        if math.floor(mask / bit) % 2 == 1 then
+            set = set or {}
+            set[name] = true
+        end
+    end
+    schoolSetCache[mask] = set or false
+    return set
+end
 
 -- True when `spec` is one of `class`'s three specializations (or the class
 -- is unknown). Spec-inference tables are keyed by spell NAME across every
@@ -86,6 +119,27 @@ local combatUnitAddress = {
     arena5 = "ARENA5",
 }
 
+-- Maps a WoW unit token to its CAST:<ADDRESS> key, for every addressable
+-- unit except target (kept on UpdateTargetCast, which additionally
+-- resolves SCHOOL from the combat log -- target-only, not generalized
+-- here) and player (CAST has no SELF address).
+local castUnitAddress = {
+    focus = "FOCUS",
+    party1 = "PARTY1",
+    party2 = "PARTY2",
+    party3 = "PARTY3",
+    party4 = "PARTY4",
+    arena1 = "ARENA1",
+    arena2 = "ARENA2",
+    arena3 = "ARENA3",
+    arena4 = "ARENA4",
+    arena5 = "ARENA5",
+    arenapet1 = "ARENAPET1",
+    arenapet2 = "ARENAPET2",
+    arenapet3 = "ARENAPET3",
+    arenapet4 = "ARENAPET4",
+    arenapet5 = "ARENAPET5",
+}
 
 -- Inference lock window: a fresh inferred spec cannot be flipped by a
 -- conflicting inference (Gladdy locks the first detection). Also the
@@ -116,10 +170,23 @@ local SEDUCTION_LEARN_SUBEVENTS = {
     SPELL_MISSED = true,
 }
 local SUCCUBUS_BOOK_MAX = 500
+-- CAST:SUCCUBUS from the combat log (State:RefreshSuccubusCast): the log
+-- reports another unit's cast start, success and interrupt, but not a cast
+-- cancelled by moving, a stun or Escape, so a cast seen there ends at its
+-- cast time at the latest. Seduction's is cut 22% per rank of Improved
+-- Succubus, read from an inspect of the warlock (stored in the book next
+-- to the succubus name); a warlock never inspected is assumed to have all
+-- three ranks.
+local SEDUCTION_CAST_SECONDS = 1.5
+local IMPROVED_SUCCUBUS_CUT_PER_RANK = 0.22
+local IMPROVED_SUCCUBUS_ASSUMED_RANK = 3
+local IMPROVED_SUCCUBUS_NAMES = { ["IMPROVED SUCCUBUS"] = true, ["IMPROVED SAYAAD"] = true }
 
 local function now()
     return GetTime and GetTime() or 0
 end
+
+local addRivalCategories -- the Rival section's
 
 -- Generic string-set equality (AURA name sets, PLAYER_CD sets, ...).
 local function setsEqual(a, b)
@@ -250,6 +317,24 @@ local function getTalentSpec(unit, isNotPlayer, group)
     return nil
 end
 
+-- The inspected unit's Improved Succubus rank (0-3), found by name in any
+-- tree; nil when the inspected talents don't list it.
+local function inspectedImprovedSuccubusRank()
+    if not GetNumTalents or not GetTalentInfo then
+        return nil
+    end
+    local group = GetActiveTalentGroup and GetActiveTalentGroup(true) or nil
+    for tab = 1, 3 do
+        for index = 1, GetNumTalents(tab, true) or 0 do
+            local name, _, _, _, rank = GetTalentInfo(tab, index, true, nil, group)
+            if name and IMPROVED_SUCCUBUS_NAMES[string.upper(name)] then
+                return tonumber(rank) or 0
+            end
+        end
+    end
+    return nil
+end
+
 -- The player's spec in a talent group (1 or 2), as PLAYER_SPEC names it;
 -- nil with no points there.
 function State.PlayerSpecOfGroup(group)
@@ -318,10 +403,12 @@ end
 
 -- Party roster: classes are always synchronously known via direct roster
 -- queries (no inference needed, unlike arena). Returns whether the slots'
--- AURA and COMBAT values changed.
+-- AURA, COMBAT and CAST values changed.
 function State:RefreshParty()
+    self.partyGUIDs = self.partyGUIDs or {}
     local auraChanged = false
     local combatChanged = false
+    local castChanged = false
     for index = 1, 4 do
         local unit = "party" .. index
         local exists = UnitExists and UnitExists(unit)
@@ -331,14 +418,22 @@ function State:RefreshParty()
             class = token
         end
         self.values["PARTY" .. index] = class
+        -- The slot's GUID backs its per-unit addresses (AddressesForGUID).
+        local guid = exists and UnitGUID and UnitGUID(unit) or nil
+        if guid ~= self.partyGUIDs[index] then
+            self.partyGUIDs[index] = guid
+        end
         if self:ScanUnitAuras(unit, "PARTY" .. index) then
             auraChanged = true
         end
         if self:ScanUnitCombat(unit, "PARTY" .. index) then
             combatChanged = true
         end
+        if self:ScanUnitCast(unit, "PARTY" .. index) then
+            castChanged = true
+        end
     end
-    return auraChanged, combatChanged
+    return auraChanged, combatChanged, castChanged
 end
 
 -- ---------------------------------------------------------------------------
@@ -459,6 +554,20 @@ end
 -- its player is absent or offline (the compiler then ignores it) and
 -- applies again when they return.
 State.pins = {}
+-- The game's spelling of the spell and aura names read so far, by their
+-- upper case: a #NOTIFY's %spell (§5.20) shows "Howl of Terror"; and their
+-- icons, for %icon.
+State.spelling = {}
+State.icons = {}
+
+-- Notes a spell or aura name as the game wrote it, and its icon if given.
+function State:NoteSpelling(name, icon)
+    local upperName = string.upper(name)
+    self.spelling[upperName] = name
+    if icon then
+        self.icons[upperName] = icon
+    end
+end
 
 function State:PublishPins()
     local copy = {}
@@ -839,11 +948,21 @@ end
 -- Auras are rescanned unconditionally on every call, since
 -- PLAYER_FOCUS_CHANGED (the event that drives this) means the unit itself
 -- may be unchanged while its auras haven't been sampled yet. Returns
--- whether the focus's AURA and COMBAT values changed.
+-- whether the focus's AURA, COMBAT and CAST values changed.
 function State:RefreshFocus()
+    -- The focus GUID (AddressesForGUID) only moves when the focus rebinds.
+    local guid = UnitExists and UnitExists("focus") and UnitGUID and UnitGUID("focus") or nil
+    if guid ~= self.focusGUID then
+        self.focusGUID = guid
+    end
     local auraChanged = self:ScanUnitAuras("focus", "FOCUS")
     local combatChanged = self:ScanUnitCombat("focus", "FOCUS")
-    return auraChanged, combatChanged
+    local castChanged = self:ScanUnitCast("focus", "FOCUS")
+    -- The focus may be (or stop being) the duel succubus.
+    if self:RefreshSuccubusCast() then
+        castChanged = true
+    end
+    return auraChanged, combatChanged, castChanged
 end
 
 -- Our own talents are authoritative for our own GUID: no inspection or
@@ -901,7 +1020,10 @@ function State:RetryPlayerSpec()
     return categories
 end
 
+-- Entering an arena ends a marked rival, leaving one ends its own (the Rival
+-- section). Returns true when that changed a duel field.
 function State:RefreshInstance()
+    local wasArena = self.values.INSTANCE == "ARENA"
     local name, instanceType
     if GetInstanceInfo then
         name, instanceType = GetInstanceInfo()
@@ -915,14 +1037,23 @@ function State:RefreshInstance()
         zone = GetZoneText()
     end
     self.values.ZONE = zone and zone ~= "" and string.upper(zone) or nil
+    local rival = self.values.INSTANCE == "ARENA" and not wasArena and self:WorldRival()
+    if rival then
+        addon:Print("Rival " .. rival.name .. " ended: you entered an arena.")
+        return self:SetWorldRival(nil)
+    end
+    return wasArena and self.values.INSTANCE ~= "ARENA" and self:ApplyRival()
 end
 
 -- Arena opponents: per-slot classes (ARENA1-5), the COMP presence set and
 -- sticky per-match sighted flags (an "#WATCH ARENA ASSUME" overlay only
 -- ever fills slots that have never been sighted this match), reset on
--- PLAYER_ENTERING_WORLD. Returns whether the slots' AURA and COMBAT
+-- PLAYER_ENTERING_WORLD. Returns whether the slots' AURA, COMBAT and CAST
 -- values changed.
 function State:RefreshArena()
+    self.arenaGUIDs = self.arenaGUIDs or {}
+    self.arenaNames = self.arenaNames or {}
+    self.arenaPetGUIDs = self.arenaPetGUIDs or {}
     self.arenaSighted = self.arenaSighted or {}
     -- Match size, when the API offers it: an ASSUME overlay only fills
     -- slots that can actually exist in this match (never slots 3-5 of a 2v2).
@@ -931,6 +1062,7 @@ function State:RefreshArena()
     end
     local auraChanged = false
     local combatChanged = false
+    local castChanged = false
     self.arenaClass = self.arenaClass or {}
     local comp
     for index = 1, 5 do
@@ -955,6 +1087,18 @@ function State:RefreshArena()
             comp = comp or {}
             comp[class] = true
         end
+        -- The slot's GUID backs its per-unit addresses (AddressesForGUID)
+        -- and its death (the rival). It is kept when the opponent goes
+        -- unseen: stealth does not rebind the slot. So is its name.
+        local guid = UnitExists and UnitExists(unit)
+            and UnitGUID and UnitGUID(unit) or nil
+        if guid and guid ~= self.arenaGUIDs[index] then
+            self.arenaGUIDs[index] = guid
+        end
+        local name = guid and UnitName and UnitName(unit)
+        if name and name ~= "" and name ~= UNKNOWNOBJECT then
+            self.arenaNames[index] = name
+        end
         -- Feeds both a direct AURA:ARENAn lookup and, indirectly,
         -- AURA:COMP:<CLASS> (see auraCompConditionMatches in Compiler.lua),
         -- which reads this slot's class alongside its aura set.
@@ -965,15 +1109,27 @@ function State:RefreshArena()
         if self:ScanUnitCombat(unit, "ARENA" .. index) then
             combatChanged = true
         end
+        if self:ScanUnitCast(unit, "ARENA" .. index) then
+            castChanged = true
+        end
+        -- The slot's pet, for CAST:ARENAPETn and CAST:COMP:<CLASS>PET.
+        local petUnit = "arenapet" .. index
+        self.arenaPetGUIDs[index] = UnitExists and UnitExists(petUnit)
+            and UnitGUID and UnitGUID(petUnit) or nil
+        if self:ScanUnitCast(petUnit, "ARENAPET" .. index) then
+            castChanged = true
+        end
     end
     self.values.COMP = comp
-    return auraChanged, combatChanged
+    return auraChanged, combatChanged, castChanged
 end
 
 -- Maps uppercased spellbook names to their properly-cased spellbook names.
 -- Spell APIs are case-sensitive, while template conditions are uppercased
 -- by the parser -- this map is how PLAYER_CD spell references are resolved
 -- (and validated: absent from the map = not in the player's spellbook).
+-- The same map is values.KNOWN (KNOWN="X", {A or B} and {A else B}
+-- lists -- §5.21). Returns true when the set of known spells changed.
 function State:ScanSpellbook()
     local map = {}
     self.spellsSeen = self.spellsSeen or {}
@@ -997,6 +1153,9 @@ function State:ScanSpellbook()
         end
     end
     self.spellbookByUpper = map
+    local changed = not setsEqual(self.values.KNOWN, map)
+    self.values.KNOWN = map
+    return changed
 end
 
 -- Maps uppercased item names to item IDs for PLAYER_CD conditions on used
@@ -1005,6 +1164,7 @@ end
 -- WMacroCompilerDB.itemIDs, so an item keeps resolving after its last
 -- charge is used (it is still on cooldown) or when it is not carried at
 -- login. Item cooldowns are queried by ID, which works without the item.
+-- The same map is values._ITEMS, the items an {A else B} list can name.
 function State:ScanItems()
     local map = (addon.db and addon.db.itemIDs) or self.itemsByUpper or {}
     local function learn(link)
@@ -1027,6 +1187,7 @@ function State:ScanItems()
         end
     end
     self.itemsByUpper = map
+    self.values._ITEMS = map
 end
 
 -- True when a PLAYER_CD name resolved to neither a spell nor an item yet
@@ -1042,11 +1203,13 @@ function State:HasUnresolvedCooldowns()
 end
 
 -- Replaces the set of spells and items tracked for PLAYER_CD conditions
--- (uppercased names collected from the active templates). A name is a
+-- and {A else B} lists (uppercased names collected from the active
+-- templates: true, or "list" for one only a list names). A name is a
 -- spellbook spell first, else a known item. Unknown names are reported
 -- once a session (never a spell seen in the spellbook this session, such
--- as the other spec's) and simply never enter the PLAYER_CD set. Returns true when the
--- visible PLAYER_CD state changed.
+-- as the other spec's, nor one only a list names: a list skips what the
+-- player doesn't have) and simply never enter the PLAYER_CD set. Returns
+-- true when the visible PLAYER_CD state changed, or an item was resolved.
 function State:SetCooldownWatches(spellSet)
     self.cooldownWanted = spellSet or {}
     if not self.spellbookByUpper then
@@ -1063,22 +1226,24 @@ function State:SetCooldownWatches(spellSet)
         end
     end
     self.unknownCooldownWarned = self.unknownCooldownWarned or {}
+    local oldItems = self.cooldownItems or {}
     self.cooldownSpells = {}
     self.cooldownItems = {}
-    for upper in pairs(self.cooldownWanted) do
+    for upper, wanted in pairs(self.cooldownWanted) do
         local proper = self.spellbookByUpper[upper]
         local itemID = self.itemsByUpper[upper]
         if proper then
             self.cooldownSpells[upper] = proper
         elseif itemID then
             self.cooldownItems[upper] = itemID
-        elseif not self.unknownCooldownWarned[upper] and not (self.spellsSeen and self.spellsSeen[upper]) then
+        elseif wanted ~= "list" and not self.unknownCooldownWarned[upper] and not (self.spellsSeen and self.spellsSeen[upper]) then
             self.unknownCooldownWarned[upper] = true
             addon:Print('PLAYER_CD: unknown spell or item "' .. upper
                 .. '" (not in your spellbook, bags or equipped gear).')
         end
     end
-    return self:RefreshPlayerCooldowns()
+    local changed = self:RefreshPlayerCooldowns()
+    return changed or not setsEqual(oldItems, self.cooldownItems)
 end
 
 -- Rebuilds values.PLAYER_CD (the set of tracked spells and items currently
@@ -1128,6 +1293,9 @@ function State:RefreshTarget()
     if not exists then
         self.values.CLASS = nil
         self.values.SPEC = nil
+        self.values["CAST:TARGET"] = nil
+        self.values["CASTEND:TARGET"] = nil
+        self.values["SCHOOL:TARGET"] = nil
         self.values.NAME = nil
         self.values["AURA:TARGET"] = nil
         self.values["COMBAT:TARGET"] = nil
@@ -1163,6 +1331,7 @@ function State:RefreshTarget()
         end
     end
     self:NoteSpecSighting(self.targetGUID)
+    self:UpdateTargetCast()
     self:ScanTargetAuras()
     self:ScanUnitCombat("target", "TARGET")
     self:RefreshDuelOpponent()
@@ -1170,6 +1339,55 @@ function State:RefreshTarget()
     return duelChanged
 end
 
+-- Returns true when CAST:TARGET / SCHOOL:TARGET changed.
+function State:UpdateTargetCast()
+    local changed = self:ScanUnitCast("target", "TARGET")
+    self:RefreshDuelOpponent()
+    return changed
+end
+
+-- Resolves a GUID to every CAST:<ADDRESS>/SCHOOL:<ADDRESS> slot it
+-- currently occupies. No SELF: WoW's own [casting]/[channeling] macro
+-- conditionals already cover the player directly, so CAST/SCHOOL were
+-- never made addressable for the player's own casts.
+function State:AddressesForGUID(guid)
+    if not guid then
+        return nil
+    end
+    local addresses
+    local function add(address)
+        addresses = addresses or {}
+        table.insert(addresses, address)
+    end
+    if guid == self.targetGUID then
+        add("TARGET")
+    end
+    if guid == self.focusGUID then
+        add("FOCUS")
+    end
+    if self.partyGUIDs then
+        for index = 1, 4 do
+            if guid == self.partyGUIDs[index] then
+                add("PARTY" .. index)
+            end
+        end
+    end
+    if self.arenaGUIDs then
+        for index = 1, 5 do
+            if guid == self.arenaGUIDs[index] then
+                add("ARENA" .. index)
+            end
+        end
+    end
+    if self.arenaPetGUIDs then
+        for index = 1, 5 do
+            if guid == self.arenaPetGUIDs[index] then
+                add("ARENAPET" .. index)
+            end
+        end
+    end
+    return addresses
+end
 
 -- Records an inferred or inspected spec for a GUID. Inspection is
 -- authoritative and always wins. While an entry's detection is fresh,
@@ -1231,12 +1449,13 @@ function State:ScanTargetAuras()
     for pass = 1, 2 do
         local filter = pass == 1 and "HELPFUL" or "HARMFUL"
         for index = 1, 40 do
-            local name, _, _, _, _, _, _, caster = UnitAura("target", index, filter)
+            local name, _, icon, _, _, _, _, caster = UnitAura("target", index, filter)
             if not name then
                 break
             end
             local upperName = string.upper(name)
             auras[upperName] = true
+            State:NoteSpelling(name, icon)
             if pass == 1 and not inspectFresh and specBuffs and guid then
                 local spec = specBuffs[upperName]
                 if spec and caster and UnitIsUnit
@@ -1263,12 +1482,13 @@ local function readAuras(unit)
     for pass = 1, 2 do
         local filter = pass == 1 and "HELPFUL" or "HARMFUL"
         for index = 1, 40 do
-            local name, _, _, count, _, duration, expires = UnitAura(unit, index, filter)
+            local name, _, icon, count, _, duration, expires = UnitAura(unit, index, filter)
             if not name then
                 break
             end
             local upperName = string.upper(name)
             set[upperName] = true
+            State:NoteSpelling(name, icon)
             local entry = info[upperName] or { count = 0 }
             info[upperName] = entry
             entry.count = math.max(entry.count, (count and count > 0) and count or 1)
@@ -1432,11 +1652,46 @@ function State:ScanUnitCombat(unit, address)
     return changed
 end
 
+-- Refreshes values["CAST:" .. address] for a non-target addressable unit
+-- -- the CAST:<ADDRESS> counterpart to ScanUnitAuras/ScanUnitCombat. nil
+-- -- never a stale name -- when the unit doesn't exist or isn't casting/
+-- channeling, the same "unknown never matches" convention used elsewhere
+-- in this file. Unlike ScanUnitCombat there's no "UNKNOWN, exists but
+-- unassessable" state: a unit's cast bar is either readable or it isn't.
+-- values["CASTEND:" .. address] keeps the cast's end (GetTime seconds) for
+-- cast .TIME comparisons (§5.11.1); a pushback moves it without counting
+-- as a change (the cast .TIME timer follows it).
+-- Returns true when the visible value changed.
+function State:ScanUnitCast(unit, address)
+    local castKey, schoolKey = "CAST:" .. address, "SCHOOL:" .. address
+    if not UnitExists or not UnitExists(unit) then
+        local changed = self.values[castKey] ~= nil or self.values[schoolKey] ~= nil
+        self.values[castKey] = nil
+        self.values["CASTEND:" .. address] = nil
+        self.values[schoolKey] = nil
+        return changed
+    end
+    local spellName, endTime, icon, _
+    if UnitCastingInfo then
+        spellName, _, _, icon, _, endTime = UnitCastingInfo(unit)
+    end
+    if not spellName and UnitChannelInfo then
+        spellName, _, _, icon, _, endTime = UnitChannelInfo(unit)
+    end
+    self.values["CASTEND:" .. address] = spellName and tonumber(endTime) and tonumber(endTime) / 1000 or nil
+    if spellName then self:NoteSpelling(spellName, icon) end
+    spellName = spellName and string.upper(spellName) or nil
+    local school = spellName and self.schoolBySpellName[spellName] or nil -- a school set
+    local changed = self.values[castKey] ~= spellName or self.values[schoolKey] ~= school
+    self.values[castKey] = spellName
+    self.values[schoolKey] = school
+    return changed
+end
 
 -- Raw OnEvent payload for COMBAT_LOG_EVENT_UNFILTERED on 3.3.5a:
 --   1 timestamp, 2 subEvent, 3 sourceGUID, 4 sourceName, 5 sourceFlags,
 --   6 destGUID, 7 destName, 8 destFlags, 9 spellID, 10 spellName, 11 spellSchool
--- Returns the changed watch categories (DUEL and/or SPEC).
+-- Returns the changed watch categories (DUEL, SPEC and/or CAST).
 function State:HandleCombatLog(timestamp, subEvent, sourceGUID, sourceName, sourceFlags,
                                destGUID, destName, destFlags, spellID, spellName, spellSchool)
     -- Any combat-log traffic involving the opponent confirms the duel has
@@ -1453,7 +1708,19 @@ function State:HandleCombatLog(timestamp, subEvent, sourceGUID, sourceName, sour
     self:NoteSpecSighting(destGUID)
 
     local categories
+    -- An arena opponent died: one left alive is the rival.
+    if subEvent == "UNIT_DIED" and destGUID and self:NoteArenaDeath(destGUID) then
+        categories = {}
+        addRivalCategories(categories)
+    end
     local upperName = spellName and string.upper(spellName)
+    if upperName then
+        local icon
+        if not self.icons[upperName] and spellID and GetSpellInfo then
+            icon = select(3, GetSpellInfo(spellID))
+        end
+        self:NoteSpelling(spellName, icon)
+    end
 
     -- Duel succubus capture. A Seduction landing on the player during a live
     -- duel can only come from the opponent's succubus, and its combat-log
@@ -1467,7 +1734,7 @@ function State:HandleCombatLog(timestamp, subEvent, sourceGUID, sourceName, sour
     -- the only exact filter available is the opponent's class: once it is
     -- known and isn't a Warlock, no succubus can be theirs, so skip.
     if spellID == SEDUCTION_SPELL_ID and SEDUCTION_LEARN_SUBEVENTS[subEvent]
-        and self.duelActive and self.values.DUEL_NAME
+        and self:NamedOpponent() and self.values.DUEL_NAME
         and (self.values.DUEL == nil or self.values.DUEL == "WARLOCK")
         and sourceName and sourceName ~= ""
         and destGUID and destGUID == self.playerGUID then
@@ -1477,6 +1744,18 @@ function State:HandleCombatLog(timestamp, subEvent, sourceGUID, sourceName, sour
             table.insert(categories, "DUEL")
         end
         self:SaveSuccubus(self.values.DUEL_NAME, sourceName)
+    end
+
+    -- schoolBySpellName is a shared, spell-name-keyed cache: a spell's
+    -- school is a fixed property of the spell, not of who cast it, so any
+    -- sighting -- from any source, not only the current target -- can
+    -- resolve it for every unit's SCHOOL:<ADDRESS> from here on (see
+    -- ScanUnitCast). Previously gated to sourceGUID == targetGUID;
+    -- broadening only ever grows coverage, never overwrites a
+    -- known-correct entry (a given spell name always maps to one school).
+    local spellSchoolSet = schoolSet(spellSchool)
+    if upperName and spellSchoolSet then
+        self.schoolBySpellName[upperName] = spellSchoolSet
     end
 
     -- Gladdy-style spec inference from spec-defining casts stays
@@ -1491,7 +1770,160 @@ function State:HandleCombatLog(timestamp, subEvent, sourceGUID, sourceName, sour
         end
     end
 
+    -- CAST:<ADDRESS>/SCHOOL:<ADDRESS>: SPELL_CAST_START is the only
+    -- moment school is ever directly known (UnitCastingInfo/
+    -- UnitChannelInfo expose no school in this client), so every
+    -- addressable slot sourceGUID currently occupies (AddressesForGUID)
+    -- gets an immediate, authoritative write here -- the same thing the
+    -- pre-generalization code did for TARGET specifically, now extended
+    -- to FOCUS/PARTYn/ARENAn too.
+    if subEvent == "SPELL_CAST_START" then
+        local addresses = self:AddressesForGUID(sourceGUID)
+        if addresses then
+            local changed = false
+            local school = spellSchoolSet
+            for _, address in ipairs(addresses) do
+                local castKey, schoolKey = "CAST:" .. address, "SCHOOL:" .. address
+                if self.values[castKey] ~= upperName or self.values[schoolKey] ~= school then
+                    changed = true
+                end
+                if self.values[castKey] ~= upperName then
+                    -- The log carries no end time: the unit's own
+                    -- UNIT_SPELLCAST_START scan supplies it.
+                    self.values["CASTEND:" .. address] = nil
+                end
+                self.values[castKey] = upperName
+                self.values[schoolKey] = school
+            end
+            self:RefreshDuelOpponent()
+            if changed then
+                categories = categories or {}
+                table.insert(categories, "CAST")
+            end
+        end
+    elseif sourceGUID == self.targetGUID
+        and (subEvent == "SPELL_INTERRUPT" or subEvent == "SPELL_CAST_FAILED" or subEvent == "SPELL_CAST_SUCCESS") then
+        -- Unchanged from before this generalization: a combat-log-driven
+        -- safety-net refresh for the target specifically. Every other
+        -- addressable unit's CAST:<ADDRESS>/SCHOOL:<ADDRESS> is already
+        -- kept fresh by UNIT_SPELLCAST_STOP/FAILED/INTERRUPTED ->
+        -- ScanUnitCast (see HandleEvent), so no equivalent is needed here.
+        self:UpdateTargetCast()
+        categories = categories or {}
+        table.insert(categories, "CAST")
+    end
+
+    -- CAST:SUCCUBUS from the log, matched by the learned succubus name (pet
+    -- names carry no realm). A cast opens on its start and closes on its
+    -- success or failure, on an interrupt (the succubus is then the
+    -- destination), or at its cast time (State:SuccubusCastSeconds).
+    local pet = self:NamedOpponent() and self.values.DUEL_SUCCUBUS
+    if pet then
+        pet = string.upper(pet)
+        local fromPet = sourceName and string.upper(sourceName) == pet
+        local cast = self.succubusLogCast
+        if subEvent == "SPELL_CAST_START" and fromPet and upperName then
+            local seconds = self:SuccubusCastSeconds(spellID)
+            self.succubusLogCast = seconds and {
+                spell = upperName,
+                school = spellSchoolSet or self.schoolBySpellName[upperName],
+                ends = now() + seconds,
+            } or nil
+        elseif cast and ((fromPet and upperName == cast.spell
+                and (subEvent == "SPELL_CAST_SUCCESS" or subEvent == "SPELL_CAST_FAILED"))
+            or (subEvent == "SPELL_INTERRUPT" and destName and string.upper(destName) == pet)) then
+            self.succubusLogCast = nil
+        end
+        if self:RefreshSuccubusCast() then
+            categories = categories or {}
+            table.insert(categories, "CAST")
+        end
+    end
     return categories
+end
+
+-- How long a cast the duel succubus starts can last, in seconds, or nil
+-- when the spell has no cast time to go by. Seduction's is cut by the
+-- warlock's Improved Succubus rank (all three ranks when never inspected).
+function State:SuccubusCastSeconds(spellID)
+    if spellID == SEDUCTION_SPELL_ID then
+        local rank = self:LookupSuccubusTalent(self.values.DUEL_NAME) or IMPROVED_SUCCUBUS_ASSUMED_RANK
+        return SEDUCTION_CAST_SECONDS * (1 - IMPROVED_SUCCUBUS_CUT_PER_RANK * rank)
+    end
+    local castTime = GetSpellInfo and spellID and select(7, GetSpellInfo(spellID))
+    castTime = tonumber(castTime)
+    if castTime and castTime > 0 then
+        return castTime / 1000
+    end
+    return nil
+end
+
+-- The unit slot holding the duel succubus: TARGET, else FOCUS, when that
+-- unit is a non-player named like the learned succubus; an arena rival's
+-- pet slot (ARENAPETn). nil otherwise.
+function State:SuccubusAddress()
+    if self.values.RIVAL == "ARENA" and self.values.DUEL_SUCCUBUS then
+        -- an arena rival's pet has its own slot
+        return string.upper(self.values.DUEL_SUCCUBUS)
+    end
+    local pet = self:NamedOpponent() and self.values.DUEL_SUCCUBUS
+    if not pet or not UnitExists or not UnitName then
+        return nil
+    end
+    pet = string.upper(pet)
+    for _, slot in ipairs({ { "target", "TARGET" }, { "focus", "FOCUS" } }) do
+        local unit = slot[1]
+        local name = UnitExists(unit) and UnitName(unit)
+        if name and string.upper(name) == pet and not (UnitIsPlayer and UnitIsPlayer(unit)) then
+            return slot[2]
+        end
+    end
+    return nil
+end
+
+-- Resolves CAST:/CASTEND:/SCHOOL:SUCCUBUS (§5.11). While the target or the
+-- focus is the succubus, its own cast is read: the unit's events also see
+-- a cancelled cast and the real end time, and a unit that is not casting
+-- closes any cast the log opened. Otherwise the cast the combat log opened
+-- (HandleCombatLog), until its end. Absent outside a duel or without a
+-- learned name. A new end time alone is not a change (as in ScanUnitCast).
+-- Returns true when the visible value changed.
+function State:RefreshSuccubusCast()
+    local spell, ends, school
+    if not self.values.DUEL_SUCCUBUS or not (self:NamedOpponent() or self.values.RIVAL == "ARENA") then
+        self.succubusLogCast = nil
+    else
+        local address = self:SuccubusAddress()
+        if address then
+            spell = self.values["CAST:" .. address]
+            ends = self.values["CASTEND:" .. address]
+            school = self.values["SCHOOL:" .. address]
+            if not spell then
+                self.succubusLogCast = nil
+            end
+        end
+        local cast = self.succubusLogCast
+        if cast and cast.ends <= now() then
+            self.succubusLogCast = nil
+        elseif cast and not address then
+            spell, ends, school = cast.spell, cast.ends, cast.school
+        end
+    end
+    local changed = self.values["CAST:SUCCUBUS"] ~= spell or self.values["SCHOOL:SUCCUBUS"] ~= school
+    self.values["CAST:SUCCUBUS"] = spell
+    self.values["CASTEND:SUCCUBUS"] = ends
+    self.values["SCHOOL:SUCCUBUS"] = school
+    return changed
+end
+
+-- Closes a log-opened succubus cast whose time is up; driven by the core
+-- succubus cast timer while one is open. Returns true on a CAST change.
+function State:TickSuccubusCast()
+    if not self.succubusLogCast then
+        return false
+    end
+    self:RefreshNow()
+    return self:RefreshSuccubusCast()
 end
 
 function State:RequestTargetInspect()
@@ -1523,6 +1955,13 @@ function State:HandleInspectReady()
     if guid ~= self.inspectGUID then
         return false
     end
+    local _, class = UnitClass("target")
+    if class == "WARLOCK" then
+        local rank = inspectedImprovedSuccubusRank()
+        if rank then
+            self:SaveSuccubusTalent(UnitName("target"), rank)
+        end
+    end
     local spec = getTalentSpec("target", true)
     if not spec then
         return false
@@ -1551,12 +1990,18 @@ end
 local DUEL_PENDING_SECONDS = 60
 
 function State:ClearDuel()
+    local wasActive = self.duelActive
     self.duelActive = nil
     self.duelPendingUntil = nil
     self.values.DUEL = nil
     self.values.DUEL_NAME = nil
     self.values.DUEL_SUCCUBUS = nil
+    self.succubusLogCast = nil
     self:RefreshDuelOpponent()
+    -- A rival (the arena's last opponent) takes the fields back.
+    if wasActive then
+        self:ApplyRival()
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -1592,8 +2037,34 @@ function State:SaveSuccubus(warlockName, petName)
         return
     end
     local key = string.upper(warlockName)
-    book[key] = { name = petName, warlock = warlockName, seen = time and time() or 0 }
+    local entry = book[key] or {}
+    entry.name = petName
+    entry.warlock = warlockName
+    entry.seen = time and time() or 0
+    book[key] = entry
     self:PruneSuccubusBook(key)
+end
+
+-- Stores a warlock's Improved Succubus rank (`talent`, 0-3) in their book
+-- entry, creating one without a succubus name when there is none yet.
+function State:SaveSuccubusTalent(warlockName, rank)
+    local book = self:SuccubusBook()
+    if not book or not warlockName or warlockName == "" or not rank then
+        return
+    end
+    local key = string.upper(warlockName)
+    local entry = book[key] or { warlock = warlockName }
+    entry.talent = rank
+    entry.seen = time and time() or 0
+    book[key] = entry
+    self:PruneSuccubusBook(key)
+end
+
+-- Returns a warlock's stored Improved Succubus rank, or nil.
+function State:LookupSuccubusTalent(warlockName)
+    local book = self:SuccubusBook()
+    local entry = book and warlockName and book[string.upper(warlockName)]
+    return entry and entry.talent
 end
 
 -- Evicts oldest-seen entries until the book is within SUCCUBUS_BOOK_MAX,
@@ -1625,10 +2096,11 @@ function State:PruneSuccubusBook(keepKey)
     end
 end
 
--- Returns the book as a name-sorted array of { warlock, name } rows
+-- Returns the book as a name-sorted array of { warlock, name, talent } rows
 -- (warlock in its original casing when recorded, else the uppercased key),
 -- optionally narrowed to rows whose warlock or succubus name contains
 -- `filter` (case-insensitive, plain-text match), plus the unfiltered total.
+-- Entries holding only a talent rank (no succubus name yet) are left out.
 function State:ListSuccubi(filter)
     local book = self:SuccubusBook()
     local rows, total = {}, 0
@@ -1637,10 +2109,12 @@ function State:ListSuccubi(filter)
     end
     local wanted = filter and filter ~= "" and string.upper(filter) or nil
     for key, entry in pairs(book) do
-        total = total + 1
-        local pet = entry.name or "?"
-        if not wanted or key:find(wanted, 1, true) or string.upper(pet):find(wanted, 1, true) then
-            table.insert(rows, { warlock = entry.warlock or key, name = pet })
+        local pet = entry.name
+        if pet then
+            total = total + 1
+            if not wanted or key:find(wanted, 1, true) or string.upper(pet):find(wanted, 1, true) then
+                table.insert(rows, { warlock = entry.warlock or key, name = pet, talent = entry.talent })
+            end
         end
     end
     table.sort(rows, function(a, b)
@@ -1663,6 +2137,8 @@ function State:AddSuccubus(warlockName, petName)
     if self.values.DUEL_NAME and string.upper(self.values.DUEL_NAME) == string.upper(warlockName)
         and self.values.DUEL_SUCCUBUS ~= petName then
         self.values.DUEL_SUCCUBUS = petName
+        self.succubusLogCast = nil
+        self:RefreshDuelOpponent()
         liveChanged = true
     end
     return true, liveChanged
@@ -1686,13 +2162,14 @@ function State:ForgetSuccubus(warlockName)
     if self.values.DUEL_NAME and string.upper(self.values.DUEL_NAME) == key
         and self.values.DUEL_SUCCUBUS ~= nil then
         self.values.DUEL_SUCCUBUS = nil
+        self:RefreshDuelOpponent()
         liveChanged = true
     end
     return true, liveChanged
 end
 
--- Resolves values["COMBAT:DUELOPPONENT"] (§5.8) and the AURA mirror
--- below. There is no unit token for
+-- Resolves values["COMBAT:DUELOPPONENT"] (§5.8) and the AURA/CAST/SCHOOL
+-- mirrors below. There is no unit token for
 -- "the duel opponent" -- UnitAffectingCombat only accepts real unit IDs
 -- (target, arena1, partyN, ...), and duels are identified by name only, so
 -- a name can never be fed to it directly. The only live read available is
@@ -1715,24 +2192,30 @@ end
 --     reads (itself already YES/NO/UNKNOWN -- e.g. UNKNOWN if the opponent
 --     is targeted but has gone invisible/stealthed).
 --
--- AURA:DUELOPPONENT (§5.7) borrows the same way, but two-way: TARGET's
--- value while TARGET is the opponent, otherwise nil (an aura set has no
--- "exists but unassessable" state to fall back on, so an untargeted
--- opponent reads as unknown -- never matches, negated or not).
+-- AURA:DUELOPPONENT, CAST:DUELOPPONENT and SCHOOL:DUELOPPONENT (§5.7,
+-- §5.11) borrow the same way, but two-way: TARGET's value while TARGET is
+-- the opponent, otherwise nil (an aura set or a cast bar has no "exists
+-- but unassessable" state to fall back on, so an untargeted opponent reads
+-- as unknown -- never matches, negated or not).
 --
 -- Called directly by every event that can change any of these inputs
 -- (RefreshTarget, the UNIT_FLAGS handler for "target", the target's aura
--- scan, ActivateDuel, ClearDuel) rather than through the unit maps, since
--- there is no real unit event for it. Returns true when any visible value
--- changed.
-local DUEL_MIRRORED = { "AURA" }
+-- scan and cast updates, ActivateDuel, ClearDuel) rather than through the
+-- unit maps, since there is no real unit event for it. Returns true when
+-- any visible value changed.
+local DUEL_MIRRORED = { "AURA", "CAST", "CASTEND", "SCHOOL" }
 function State:RefreshDuelOpponent()
     local status
-    local isTarget = false
-    if self.duelActive and self.values.DUEL_NAME then
+    local source -- the address the values are read from
+    local arenaUnit = self.values.RIVAL == "ARENA" and self.values.DUEL_UNIT
+    if arenaUnit then
+        -- An arena rival has a slot of its own, targeted or not.
+        source = "ARENA" .. arenaUnit:match("(%d)$")
+        status = self.values["COMBAT:" .. source] or "UNKNOWN"
+    elseif self:NamedOpponent() and self.values.DUEL_NAME then
         if self.values.NAME and string.upper(self.values.NAME) == string.upper(self.values.DUEL_NAME) then
             status = self.values["COMBAT:TARGET"]
-            isTarget = true
+            source = "TARGET"
         else
             status = "UNKNOWN"
         end
@@ -1741,11 +2224,14 @@ function State:RefreshDuelOpponent()
     self.values["COMBAT:DUELOPPONENT"] = status
     for _, prefix in ipairs(DUEL_MIRRORED) do
         local key = prefix .. ":DUELOPPONENT"
-        local value = isTarget and self.values[prefix .. ":TARGET"] or nil
+        local value = source and self.values[prefix .. ":" .. source] or nil
         if self.values[key] ~= value then
             changed = true
         end
         self.values[key] = value
+    end
+    if self:RefreshSuccubusCast() then
+        changed = true
     end
     return changed
 end
@@ -1775,7 +2261,15 @@ function State:ActivateDuel(name, class)
         return nil
     end
     self:RefreshNow()
+    -- A real duel replaces a world rival.
+    local rival = self:WorldRival()
+    if rival then
+        self:SetWorldRival(nil)
+        addon:Print("Rival " .. rival.name .. " ended: a duel took its place.")
+    end
     self.duelActive = true
+    self.values.RIVAL = "NO"
+    self.values.DUEL_UNIT = nil
     self.values.DUEL = class
     self.values.DUEL_NAME = name
     -- A returning warlock's succubus name comes straight from the book, so
@@ -1853,6 +2347,177 @@ function State:HandleDuelFinished()
     self:ClearDuel()
 end
 
+-- ---------------------------------------------------------------------------
+-- Rival: a duel opponent that doesn't come from a duel. In
+-- an arena, the last opponent alive (a slot dies on the combat log's
+-- UNIT_DIED for its GUID; a slot never seen counts as alive), if the user
+-- wants one there (settings.arenaRival, off to start); outside arenas, a
+-- hostile player marked with /qmc rival, kept per character in
+-- WMacroCompilerDB.rivals["Name-Realm"] = { name, class } until unmarked or
+-- until the player enters an arena (RefreshInstance).
+-- While there is one and no real duel, the duel fields come from it:
+--   DUEL, DUEL_NAME    its class and name
+--   DUEL_SUCCUBUS      arena: "arenapetN" while a warlock rival's pet is
+--                      out (any pet: its family can't be read); world: the
+--                      succubus book, and Seduction, as in a duel
+--   DUEL_UNIT          arena: "arenaN", which DUELOPPONENT becomes
+--   RIVAL              "ARENA" | "WORLD"; "NO" in a real duel; nil with no
+--                      duel opponent at all
+-- A real duel takes the fields over and ends a world rival (ActivateDuel);
+-- when it ends, an arena rival takes them back (ClearDuel). An arena rival
+-- can be set aside (arenaRivalAside) until the match ends.
+-- ---------------------------------------------------------------------------
+
+-- The categories a rival change recompiles: the duel fields and the
+-- DUELOPPONENT values that follow it.
+addRivalCategories = function(categories)
+    table.insert(categories, "DUEL")
+    table.insert(categories, "COMBAT")
+    table.insert(categories, "AURA")
+    table.insert(categories, "CAST")
+end
+State.AddRivalCategories = addRivalCategories
+
+-- The duel opponent is known by name only (a duel, a world rival): its
+-- values are borrowed from TARGET while it is the target.
+function State:NamedOpponent()
+    return self.duelActive or self.values.RIVAL == "WORLD"
+end
+
+function State:RivalStore()
+    local db = addon.db
+    if not db then
+        self.rivalFallback = self.rivalFallback or {}
+        return self.rivalFallback
+    end
+    db.rivals = db.rivals or {}
+    return db.rivals
+end
+
+-- The marked world rival, { name, class }, or nil.
+function State:WorldRival()
+    return self:RivalStore()[flagKey()]
+end
+
+-- Marks (name, class) as the world rival, or unmarks it (name nil).
+-- Returns true when a duel field changed.
+function State:SetWorldRival(name, class)
+    local store = self:RivalStore()
+    store[flagKey()] = name and { name = name, class = class } or nil
+    return self:ApplyRival()
+end
+
+-- The match's size: the battleground queue's team size, else the
+-- opponents the client counts, else the highest slot seen.
+local function arenaSize(self)
+    local size = self.arenaOpponentCount or 0
+    if GetBattlefieldStatus and MAX_BATTLEFIELD_QUEUES then
+        for index = 1, MAX_BATTLEFIELD_QUEUES do
+            local status, _, _, _, _, teamSize = GetBattlefieldStatus(index)
+            if status == "active" and tonumber(teamSize) and teamSize > size then
+                size = teamSize
+            end
+        end
+    end
+    for index = size + 1, 5 do
+        if self.arenaGUIDs[index] or self.arenaClass[index] then
+            size = index
+        end
+    end
+    return size
+end
+
+-- The rival comes by itself in arenas (the Settings page's Rival topic).
+function State:ArenaRivalOn()
+    return addon.db ~= nil and addon.db.settings.arenaRival == true
+end
+
+-- The slot of the arena's last opponent alive, or nil (also while switched
+-- off; deaths are noted all the same, for when it is switched on).
+function State:ArenaRivalIndex()
+    if self.values.INSTANCE ~= "ARENA" or not self:ArenaRivalOn() then
+        return nil
+    end
+    local size = arenaSize(self)
+    if size < 2 then
+        return nil
+    end
+    local alive
+    for index = 1, size do
+        if not self.arenaDead[index] then
+            if alive then
+                return nil
+            end
+            alive = index
+        end
+    end
+    return alive
+end
+
+-- Sets the arena rival aside for the match, or brings it back. Returns
+-- true when a duel field changed.
+function State:SetArenaRivalAside(aside)
+    self.arenaRivalAside = aside or nil
+    return self:ApplyRival()
+end
+
+-- UNIT_DIED on an arena opponent: marks its slot dead for the match.
+-- Returns true when a duel field changed.
+function State:NoteArenaDeath(guid)
+    for index = 1, 5 do
+        if self.arenaGUIDs[index] == guid and not self.arenaDead[index] then
+            self.arenaDead[index] = true
+            return self:ApplyRival()
+        end
+    end
+    return false
+end
+
+local RIVAL_FIELDS = { "RIVAL", "DUEL", "DUEL_NAME", "DUEL_SUCCUBUS", "DUEL_UNIT" }
+
+-- Fills the duel fields from the rival: the arena's, else the world's;
+-- during a real duel, only RIVAL ("NO"). Returns true when one changed.
+function State:ApplyRival()
+    local values = self.values
+    local before = {}
+    for _, field in ipairs(RIVAL_FIELDS) do
+        before[field] = values[field]
+    end
+    if self.duelActive then
+        values.RIVAL, values.DUEL_UNIT = "NO", nil
+    else
+        local index = not self.arenaRivalAside and self:ArenaRivalIndex()
+        local world = self:WorldRival()
+        if index then
+            local unit = "arena" .. index
+            values.RIVAL, values.DUEL_UNIT = "ARENA", unit
+            values.DUEL = self.arenaClass[index]
+            values.DUEL_NAME = self.arenaNames[index] or unit
+            local pet = "arenapet" .. index
+            values.DUEL_SUCCUBUS = values.DUEL == "WARLOCK" and UnitExists and UnitExists(pet) and pet or nil
+        elseif world then
+            values.RIVAL, values.DUEL_UNIT = "WORLD", nil
+            values.DUEL, values.DUEL_NAME = world.class, world.name
+            values.DUEL_SUCCUBUS = self:LookupSuccubus(world.name)
+        else
+            for _, field in ipairs(RIVAL_FIELDS) do
+                values[field] = nil
+            end
+        end
+    end
+    local changed = false
+    for _, field in ipairs(RIVAL_FIELDS) do
+        if values[field] ~= before[field] then
+            changed = true
+        end
+    end
+    if changed then
+        self.succubusLogCast = nil
+    end
+    self:RefreshDuelOpponent()
+    return changed
+end
+
 function State:Initialize()
     self.values = { _UNITAURA = {} }
     self.pins = {}
@@ -1860,7 +2525,16 @@ function State:Initialize()
     self.specTimeByGUID = {}
     self.specSourceByGUID = {}
     self.specSeenByGUID = {}
+    self.schoolBySpellName = {}
+    self.arenaPetGUIDs = {}
+    self.succubusLogCast = nil
     self.targetGUID = nil
+    self.focusGUID = nil
+    self.partyGUIDs = {}
+    self.arenaGUIDs = {}
+    self.arenaNames = {}
+    self.arenaDead = {}
+    self.arenaRivalAside = nil
     self.playerGUID = nil
     self.inspectGUID = nil
     self.inspectTime = 0
@@ -1889,6 +2563,7 @@ function State:Initialize()
     self:ScanUnitAuras("player", "SELF")
     self:RefreshPlayerCooldowns()
     self:SyncPlayerSpec()
+    self:ApplyRival()
     self.initialized = true
 end
 
@@ -1899,14 +2574,20 @@ function State:HandleEvent(event, ...)
     if event == "PLAYER_ENTERING_WORLD" then
         self:RefreshPlayer()
         self:RefreshInstance()
-        self:ScanSpellbook()
+        local knownChanged = self:ScanSpellbook()
         self:ScanItems()
         self:ClearDuel()
         -- A new match/world: arena sighting state resets and the
         -- tracked-cooldown set is rebuilt.
         self.arenaSighted = {}
         self.arenaClass = {}
+        self.arenaGUIDs = {}
+        self.arenaNames = {}
+        self.arenaDead = {}
+        self.arenaRivalAside = nil
+        self.arenaPetGUIDs = {}
         self:RefreshArena()
+        self:ApplyRival()
         self:RefreshParty()
         self:RefreshFocus()
         self:RefreshTarget()
@@ -1914,13 +2595,16 @@ function State:HandleEvent(event, ...)
         self:RefreshPet()
         self:RefreshGroup()
         local cooldownChanged = self:SetCooldownWatches(self.cooldownWanted)
-        categories = { "PLAYER_SPEC", "INSTANCE", "ZONE", "CLASS", "SPEC", "NAME", "AURA", "ARENA", "REACTION", "PARTY", "DUEL", "COMBAT", "PET", "GROUP" }
+        categories = { "PLAYER_SPEC", "INSTANCE", "ZONE", "CLASS", "SPEC", "CAST", "NAME", "AURA", "ARENA", "REACTION", "PARTY", "DUEL", "COMBAT", "PET", "GROUP" }
         if cooldownChanged then
             table.insert(categories, "PLAYER_CD")
         end
+        if knownChanged then
+            table.insert(categories, "KNOWN")
+        end
     elseif event == "PLAYER_TARGET_CHANGED" then
         local duelChanged = self:RefreshTarget()
-        categories = { "CLASS", "SPEC", "NAME", "AURA", "REACTION", "COMBAT" }
+        categories = { "CLASS", "SPEC", "CAST", "NAME", "AURA", "REACTION", "COMBAT" }
         if duelChanged then
             table.insert(categories, "DUEL")
         end
@@ -1933,13 +2617,19 @@ function State:HandleEvent(event, ...)
         if reason == "cleared" and index and self.arenaClass then
             self.arenaClass[index] = nil
         end
-        local auraChanged, combatChanged = self:RefreshArena()
+        local auraChanged, combatChanged, castChanged = self:RefreshArena()
         categories = { "ARENA" }
         if auraChanged then
             table.insert(categories, "AURA")
         end
         if combatChanged then
             table.insert(categories, "COMBAT")
+        end
+        if castChanged then
+            table.insert(categories, "CAST")
+        end
+        if self:ApplyRival() then
+            addRivalCategories(categories)
         end
     elseif event == "RAID_ROSTER_UPDATE" then
         -- Joins, leaves, subgroup moves and main tank / main assist
@@ -1959,7 +2649,7 @@ function State:HandleEvent(event, ...)
             categories = { "GROUP" }
         end
     elseif event == "PARTY_MEMBERS_CHANGED" then
-        local auraChanged, combatChanged = self:RefreshParty()
+        local auraChanged, combatChanged, castChanged = self:RefreshParty()
         categories = { "PARTY" }
         if self:RefreshGroup() then
             table.insert(categories, "GROUP")
@@ -1970,13 +2660,19 @@ function State:HandleEvent(event, ...)
         if combatChanged then
             table.insert(categories, "COMBAT")
         end
+        if castChanged then
+            table.insert(categories, "CAST")
+        end
     elseif event == "PLAYER_FOCUS_CHANGED" then
-        local auraChanged, combatChanged = self:RefreshFocus()
+        local auraChanged, combatChanged, castChanged = self:RefreshFocus()
         if auraChanged then
             table.insert(categories, "AURA")
         end
         if combatChanged then
             table.insert(categories, "COMBAT")
+        end
+        if castChanged then
+            table.insert(categories, "CAST")
         end
     elseif event == "UNIT_FLAGS" then
         local address = combatUnitAddress[unit]
@@ -2003,9 +2699,11 @@ function State:HandleEvent(event, ...)
             end
         end
     elseif event == "SPELLS_CHANGED" then
-        self:ScanSpellbook()
+        if self:ScanSpellbook() then
+            table.insert(categories, "KNOWN")
+        end
         if self:SetCooldownWatches(self.cooldownWanted) then
-            categories = { "PLAYER_CD" }
+            table.insert(categories, "PLAYER_CD")
         end
     elseif event == "UNIT_FACTION" then
         if unit == "target" then
@@ -2033,7 +2731,7 @@ function State:HandleEvent(event, ...)
         if self:HandleDuelRequested(unit) then
             -- COMBAT: DUELOPPONENT goes from absent to a real (if possibly
             -- "UNKNOWN") value the instant the duel activates.
-            categories = { "DUEL", "REACTION", "COMBAT", "AURA" }
+            categories = { "DUEL", "REACTION", "COMBAT", "AURA", "CAST" }
         end
     elseif event == "DUEL_OUTOFBOUNDS" or event == "DUEL_INBOUNDS" then
         -- Bounds events fire only during an active duel: confirmation only,
@@ -2044,9 +2742,39 @@ function State:HandleEvent(event, ...)
         self:RefreshReaction()
         -- COMBAT: DUELOPPONENT reverts to absent (ClearDuel already called
         -- RefreshDuelOpponent internally via HandleDuelFinished).
-        categories = { "DUEL", "REACTION", "COMBAT", "AURA" }
+        categories = { "DUEL", "REACTION", "COMBAT", "AURA", "CAST" }
     elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
         categories = self:HandleCombatLog(...) or {}
+    elseif event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START" or event == "UNIT_SPELLCAST_DELAYED" or event == "UNIT_SPELLCAST_STOP" or event == "UNIT_SPELLCAST_CHANNEL_STOP" or event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED" then
+        if unit == "target" then
+            if self:UpdateTargetCast() then
+                categories = { "CAST" }
+            end
+        else
+            local address = castUnitAddress[unit]
+            if address and self:ScanUnitCast(unit, address) then
+                categories = { "CAST" }
+            end
+        end
+        -- The event may name the caster by another token than the slot
+        -- that addresses it (your own casts come as "player" even while
+        -- you are your own focus or target): rescan every slot that is
+        -- the same unit.
+        if UnitIsUnit and unit then
+            if unit ~= "target" and UnitIsUnit(unit, "target") and self:UpdateTargetCast() then
+                categories = { "CAST" }
+            end
+            for token, slot in pairs(castUnitAddress) do
+                if token ~= unit and UnitIsUnit(unit, token) and self:ScanUnitCast(token, slot) then
+                    categories = { "CAST" }
+                end
+            end
+        end
+        -- The focus's cast reaches CAST:SUCCUBUS when it is the succubus
+        -- (the target's arrives through UpdateTargetCast).
+        if self:RefreshSuccubusCast() then
+            categories = { "CAST" }
+        end
     elseif event == "UNIT_AURA" then
         if unit == "target" then
             local specChanged, auraChanged = self:ScanTargetAuras()
@@ -2071,8 +2799,11 @@ function State:HandleEvent(event, ...)
         end
     elseif event == "PLAYER_TALENT_UPDATE" or event == "ACTIVE_TALENT_GROUP_CHANGED" then
         self:RefreshPlayer()
-        self:ScanSpellbook()
+        local knownChanged = self:ScanSpellbook()
         categories = { "PLAYER_SPEC" }
+        if knownChanged then
+            table.insert(categories, "KNOWN")
+        end
         if self:SetCooldownWatches(self.cooldownWanted) then
             table.insert(categories, "PLAYER_CD")
         end
@@ -2080,8 +2811,16 @@ function State:HandleEvent(event, ...)
             table.insert(categories, "SPEC")
         end
     elseif event == "ZONE_CHANGED" or event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED_INDOORS" then
-        self:RefreshInstance()
+        local rivalChanged = self:RefreshInstance()
         categories = { "INSTANCE", "ZONE" }
+        if rivalChanged then
+            addRivalCategories(categories)
+        end
+    end
+    -- An arena rival's DUELOPPONENT values are its slot's, which the
+    -- slot's own events above just changed (under the same categories).
+    if self.values.RIVAL == "ARENA" then
+        self:RefreshDuelOpponent()
     end
     return categories
 end

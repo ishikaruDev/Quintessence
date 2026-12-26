@@ -4,30 +4,31 @@ local Theme = addon.Theme
 
 --[[-----------------------------------------------------------------------------
 Flyout (addon.Flyout): live state at hand without opening the window. A small
-crystal tube sits on the left edge of the screen: lit while any flag is on,
-dark when none is. Hovering it opens a panel beside it (the dialogs' thin
-panel look) with:
+tab with a flask stands on the left edge of the screen: the flask filled and
+glowing green while any flag is on, in the rival's colour while there is one,
+its liquid pale otherwise. Hovering it opens a panel beside it with:
 
-  FLAGS  one toggle per known flag (as in the State section)
+  FLAGS  the RIVAL plate on a row of its own, the rival's name and class
+         beside it, then one toggle per known flag (as in the State section)
   PINS   CLASS / ANY: pin the current target as its class or as the free
          pin; then each pin with its x
   MUTED  the class's remembered mutes: x (forget), checkbox (muted or not),
          the line (left out when the class has none)
 
 Icon buttons sit in the top-right corner, level with the FLAGS tab: the
-padlock (lock the tube's position), the Compiler's emblem to its left
-(open or close the Compiler window, as the guide's part header shows it)
-the bank's chest left of that (open or close Quintessence Macros), and
-the key list's plate left of that (open or close Key Bindings, KeyList.lua).
+padlock (lock the tab's position), the Compiler's flask to its left
+(open or close the Compiler), the scroll left of that (open or close the Macros
+page), and the keyboard left of that (open or close the Keys page,
+KeyList.lua).
 
 Every action runs the matching /qmc command (same checks, same chat
-feedback, same "applies when combat ends"). The panel keeps one width and
-grows downwards; past MAX_HEIGHT of the screen it scrolls. Drag the tube to
-move it up or down the edge (unless locked). Clicking the tube toggles Keep
-open: the panel stays open without hovering until clicked again. /qmc tab
-hides or shows it.
+feedback, same "applies when combat ends"). The panel keeps one width, its
+middle level with the tab's; past MAX_HEIGHT of the screen it scrolls. Drag
+the tab to move it up or down the edge (unless locked). Clicking the tab
+toggles Keep open: the panel stays open without hovering until clicked
+again. /qmc tab hides or shows it.
 
-Tube and panel take the windows' scale (Theme.AddonScale): the same size
+Tab and panel take the windows' scale (Theme.AddonScale): the same size
 at any UI scale, and they follow the window size setting.
 
 Saved (account-wide): settings.flyout = { y = offset from the screen's
@@ -37,33 +38,41 @@ keepOpen = bool }.
 local Flyout = {}
 addon.Flyout = Flyout
 
-local EDGE_X = 2          -- the tube's gap from the screen edge
-local PANEL_GAP = 8       -- tube -> panel
+local PANEL_GAP = 8       -- tab -> panel
 local OPEN_DELAY = 0.15   -- hover this long before it opens
-local CLOSE_DELAY = 0.3   -- grace after the mouse leaves tube and panel
-local TICK = 0.25         -- tube light and open panel follow the state
+local CLOSE_DELAY = 0.3   -- grace after the mouse leaves tab and panel
+local TICK = 0.25         -- tab light and open panel follow the state
 local MAX_HEIGHT = 0.8    -- of the screen; taller content scrolls
 
+local PAD = 14
+local TOP = 16            -- above the first heading
 -- Wide enough for "DUEL: Global Thermal Sapper Charge" on one line after
 -- a mute's x and checkbox (~201 units in QuintessenceFontHighlightSmall).
-local WIDTH = 290
-local PAD = 12
-local INNER = WIDTH - 2 * PAD
+local INNER = 266
+local WIDTH = INNER + 2 * PAD
+local RAIL = 2            -- the frame's lines: scrolled rows end there
 local BUTTON_GAP = 8
 local BUTTON_WIDTH = math.floor((INNER - BUTTON_GAP) / 2) -- two per row
-local BUTTON_HEIGHT = 24
+local BUTTON_HEIGHT = 26
 local ROW_GAP = 6
-local SECTION_GAP = 10
-local TAB_GAP = 6         -- section tab -> its first row
-local X_SIZE = 18
+local SECTION_GAP = 13
+local HEADING_HEIGHT = 18
+local TAB_GAP = 6         -- heading -> its first row
+local FLAGS_GAP = 12      -- the same under the first, which the corner icons stand level with
+local RIVAL_GAP = 18      -- the RIVAL plate -> the rival's name
+local RIVAL_CLASS_Y = 15  -- the class's line, below the plate's top
+local X_SIZE = Theme.PieceSize("pin-x")
 local X_GAP = 6
 local BOX_SIZE = 20       -- a remembered mute's checkbox
 local ICON_GAP = 4        -- between the corner icon buttons
 local TEXT_WIDTH = INNER - X_SIZE - X_GAP
 local ENTRY_GAP = 4
+local LINE_DROP = 4       -- a text line's top below its row's: its middle is then its x's
+local BAR_INSET = 8
 local BAR_WIDTH = 20      -- the panel widens by this while it scrolls
 local SCROLL_STEP = 30
-local DIM = Theme.ShadeCode(0.5)
+local DIM = Theme.DIM_CODE
+local GLOW_REST, GLOW_ACTIVE = 0.28, 0.5 -- the lit tab's halo
 local PIN_STATUS_TEXT = { absent = " (not in group)", offline = " (offline)", active = "" }
 
 Flyout.WIDTH = WIDTH
@@ -93,7 +102,7 @@ local function measure(fontString, fallback)
     return (type(value) == "number" and value > 0) and math.ceil(value) or fallback
 end
 
---[[ The tube ]]
+--[[ The tab ]]
 
 local function Tab_OnEnter()
     Flyout:HoverStarted()
@@ -139,18 +148,21 @@ local function uiPerUnit(frame)
     return own / ui
 end
 
--- Keeps the tube on screen. y is in UIParent's units.
+-- Keeps the tab on screen, its lines on whole rows of pixels. y is in
+-- UIParent's units.
 function Flyout:SetOffset(y)
     local tab = self.tab
     local ratio = uiPerUnit(tab)
-    local half = math.max(0, ((UIParent:GetHeight() or 0) - (self.tabHeight or 0) * ratio) / 2)
+    local screen, height = UIParent:GetHeight() or 0, self.tabHeight or 0
+    local half = math.max(0, (screen - height * ratio) / 2)
     y = math.max(-half, math.min(half, math.floor((y or 0) + 0.5)))
     self.offset = y
     tab:ClearAllPoints()
-    tab:SetPoint("LEFT", UIParent, "LEFT", EDGE_X, y / ratio)
+    local rest = (screen / ratio + height) / 2 -- its top, from the screen's bottom, at y = 0
+    tab:SetPoint("LEFT", UIParent, "LEFT", 0, Theme.SnapTop(tab, rest + y / ratio) - rest)
 end
 
--- The windows' scale (Theme.lua), for the tube and the panel.
+-- The windows' scale (Theme.lua), for the tab and the panel.
 function Flyout:ApplyScale()
     if not self.tab then
         return
@@ -164,29 +176,30 @@ function Flyout:ApplyScale()
     end
 end
 
--- Lit while any flag is on or the panel is kept open; brighter and glowing
--- harder while hovered or open.
+-- Lit while any flag is on, in the rival's colour while there is a rival
+-- (whatever the flags); brown and glowing harder while hovered or open.
 function Flyout:UpdateTab()
     local tab = self.tab
     if not tab then
         return
     end
-    local flags = addon.State and addon.State.values.FLAG
-    local lit = (flags ~= nil and next(flags) ~= nil) or settings().keepOpen == true
+    local values = addon.State and addon.State.values
+    local flags = values and values.FLAG
+    local rival = values and (values.RIVAL == "ARENA" or values.RIVAL == "WORLD")
+    local state = rival and "rival" or flags ~= nil and next(flags) ~= nil and "lit" or "dark"
+    local lit = state ~= "dark"
     local active = self:IsOpen() or isOver(tab)
-    if lit ~= self.lit then
-        Theme.SetPiece(tab.tube, lit and "tab-tube" or "tab-tube-dark")
+    local look = "flyout-tab-" .. state .. (active and "-hover" or "")
+    if look ~= self.look then
+        Theme.PlacePiece(tab.plate, look, tab)
+        self.look = look
     end
     if lit then
-        tab.glow:SetAlpha(active and 1 or 0.45)
+        Theme.PlacePiece(tab.glow, "flyout-glow-" .. state, tab)
+        tab.glow:SetAlpha(active and GLOW_ACTIVE or GLOW_REST)
         tab.glow:Show()
     else
         tab.glow:Hide()
-    end
-    if active then
-        tab.highlight:Show()
-    else
-        tab.highlight:Hide()
     end
     self.lit = lit
 end
@@ -241,31 +254,15 @@ function Flyout:Build()
         return
     end
     local tab = CreateFrame("Button", "WMCFlyoutTab", UIParent)
-    local width, height = Theme.PieceSize("tab-tube")
+    local width, height = Theme.PieceSize("flyout-tab-dark")
     tab:SetWidth(width)
     tab:SetHeight(height)
     tab:SetFrameStrata("MEDIUM")
     tab:SetFrameLevel(10)
     tab:EnableMouse(true)
     tab:RegisterForDrag("LeftButton")
-    local glowWidth, glowHeight = Theme.PieceSize("tab-glow")
-    local glow = tab:CreateTexture(nil, "BACKGROUND")
-    Theme.SetPiece(glow, "tab-glow")
-    glow:SetWidth(glowWidth)
-    glow:SetHeight(glowHeight)
-    glow:SetPoint("CENTER", tab, "CENTER", 0, 0)
-    tab.glow = glow
-    local tube = tab:CreateTexture(nil, "ARTWORK")
-    tube:SetAllPoints(tab)
-    tab.tube = tube
-    -- Hover / open: the tube added over itself, as the minimap button does.
-    local highlight = tab:CreateTexture(nil, "OVERLAY")
-    Theme.SetPiece(highlight, "tab-tube")
-    highlight:SetAllPoints(tab)
-    highlight:SetBlendMode("ADD")
-    highlight:SetAlpha(0.3)
-    highlight:Hide()
-    tab.highlight = highlight
+    tab.glow = tab:CreateTexture(nil, "BACKGROUND")
+    tab.plate = tab:CreateTexture(nil, "ARTWORK")
     tab:SetScript("OnEnter", Tab_OnEnter)
     tab:SetScript("OnLeave", Tab_OnLeave)
     tab:SetScript("OnClick", Tab_OnClick)
@@ -282,15 +279,13 @@ function Flyout:Build()
         frame:EnableMouseWheel(true)
     end
     frame:SetScript("OnMouseWheel", Panel_OnMouseWheel)
-    frame:SetPoint("LEFT", tab, "RIGHT", PANEL_GAP, 0)
     frame:SetWidth(WIDTH)
-    self.shadow = Theme.CreateShadow(frame, 12, 3, 3)
-    self.panel = Theme.CreatePanel(frame, "BACKGROUND")
+    self.page = Theme.CreatePopupPage(frame, "flat")
     self.frame = frame
 
     local scroll = CreateFrame("ScrollFrame", nil, frame)
-    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -RAIL)
+    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, RAIL)
     local content = CreateFrame("Frame", nil, scroll)
     content:SetWidth(WIDTH)
     content:SetHeight(1)
@@ -306,15 +301,27 @@ function Flyout:Build()
     bar:SetValueStep(1)
     bar:SetValue(0)
     bar:Hide()
-    local size = Theme.SCROLLBAR_WIDTH
-    bar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6 - size)
-    bar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -6, 6 + size)
+    local size = Theme.SCROLL_ARROW_HEIGHT
+    bar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -BAR_INSET, -BAR_INSET - size)
+    bar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -BAR_INSET, BAR_INSET + size)
     local upButton, downButton = Theme.ScrollBarButtons(bar)
     Theme.SkinScrollBar(bar, upButton, downButton)
     bar:SetScript("OnValueChanged", Bar_OnValueChanged)
     self.scrollbar, self.upButton, self.downButton = bar, upButton, downButton
 
-    self.buttons, self.boxes, self.texts, self.sectionTabs = {}, {}, {}, {}
+    -- The rival, beside the RIVAL plate: one line each, cut short when long.
+    local room = INNER - BUTTON_WIDTH - RIVAL_GAP
+    for field, font in pairs({ rivalName = "QuintessenceFontHighlight", rivalClass = "QuintessenceFontHighlightSmall" }) do
+        local text = content:CreateFontString(nil, "OVERLAY", font)
+        text:SetWidth(room)
+        text:SetJustifyH("LEFT")
+        if text.SetWordWrap then
+            text:SetWordWrap(false)
+        end
+        self[field] = text
+    end
+
+    self.buttons, self.boxes, self.texts, self.headings = {}, {}, {}, {}
 
     self.lockButton = iconButton(content, function()
         Flyout:SetLocked(not settings().lock)
@@ -322,32 +329,26 @@ function Flyout:Build()
         return settings().lock and "Widget locked" or "Lock widget"
     end)
     self.compilerButton = iconButton(content, function()
-        addon.UI:Toggle()
+        addon.UI:TogglePage("compiler")
     end, function()
-        local window = addon.UI.window
-        return (window and window.frame:IsShown()) and "Close the Compiler" or "Open the Compiler"
+        return addon.UI:IsPageShown("compiler") and "Close the Compiler" or "Open the Compiler"
     end)
     self.compilerButton:SetIcon("flyout-compiler")
     self.bankButton = iconButton(content, function()
         addon.BankUI:Toggle()
     end, function()
-        return addon.BankUI:IsShown() and "Close Quintessence Macros" or "Open Quintessence Macros"
+        return addon.BankUI:IsShown() and "Close Macros" or "Open Macros"
     end)
     self.bankButton:SetIcon("flyout-bank")
     self.keysButton = iconButton(content, function()
-        local KeyList = addon.KeyList
-        if KeyList:IsShown() then
-            KeyList:Cancel()
-        else
-            KeyList:Open()
-        end
+        addon.KeyList:Toggle()
     end, function()
         return addon.KeyList:IsShown() and "Close Key Bindings" or "Key Bindings"
     end)
     self.keysButton:SetIcon("flyout-keys")
 
 
-    -- Hover timing, and the tube light / open panel following the state.
+    -- Hover timing, and the tab light / open panel following the state.
     local driver = CreateFrame("Frame")
     driver.elapsed = 0
     driver:SetScript("OnUpdate", function(_, elapsed)
@@ -386,7 +387,7 @@ function Flyout:Refresh()
 end
 
 -- Keep open: the panel stays up without hovering, until switched off (a
--- click on the tube, or the checkbox). Switching it off leaves the panel to
+-- click on the tab, or the checkbox). Switching it off leaves the panel to
 -- the usual hover rules, so it closes once the mouse is elsewhere.
 function Flyout:SetKeepOpen(on)
     settings().keepOpen = on or nil
@@ -398,7 +399,7 @@ function Flyout:SetKeepOpen(on)
     self:UpdateTab()
 end
 
--- Lock position: the tube ignores drags.
+-- Lock position: the tab ignores drags.
 function Flyout:SetLocked(on)
     settings().lock = on or nil
     if self:IsOpen() then
@@ -507,6 +508,24 @@ local function buttonAt(self, index)
                 Flyout:Rebuild()
             end
         end)
+        -- flyoutTooltip: { title, lines } (the RIVAL plate's), or nil
+        button:SetCallback("OnEnter", function()
+            local tip = button.flyoutTooltip
+            if tip then
+                local tooltip = addon.Tooltip
+                tooltip:SetOwner(button.frame, "ANCHOR_RIGHT")
+                tooltip:SetText(tip.title)
+                for _, text in ipairs(tip.lines) do
+                    tooltip:AddLine(text, nil, nil, nil, true)
+                end
+                tooltip:Show()
+            end
+        end)
+        button:SetCallback("OnLeave", function()
+            if button.flyoutTooltip then
+                addon.Tooltip:Hide()
+            end
+        end)
         self.buttons[index] = button
     end
     -- Created on UIParent by AceGUI: set the strata, don't inherit it.
@@ -554,11 +573,11 @@ local function boxAt(self, index)
     return box
 end
 
-local function sectionTabAt(self, index)
-    local tab = self.sectionTabs[index]
+local function headingAt(self, index)
+    local tab = self.headings[index]
     if not tab then
-        tab = Theme.CreateSectionTab(self.content)
-        self.sectionTabs[index] = tab
+        tab = Theme.CreateHeading(self.content, true, true)
+        self.headings[index] = tab
     end
     tab:SetFrameLevel(self.frame:GetFrameLevel() + 3)
     tab:Show()
@@ -577,6 +596,7 @@ function Flyout:Rebuild(force)
     local target = State:TargetMember()
     local key = stateKey(flags, pins, mutes, target)
         .. (settings().lock and "L" or "-") .. (settings().keepOpen and "K" or "-")
+        .. addon:RivalPlate().key
     if key == self.key and not force then
         return
     end
@@ -584,15 +604,17 @@ function Flyout:Rebuild(force)
 
     local content = self.content
     local used = { buttons = 0, boxes = 0, texts = 0, tabs = 0 }
-    local y = PAD
+    local y = TOP - RAIL -- in the scrolled content, which starts under the rail
 
-    local function sectionTab(title)
+    -- The line after the words ends `room` units short of the content's edge.
+    local function heading(title, room, gap)
         used.tabs = used.tabs + 1
-        local tab = sectionTabAt(self, used.tabs)
+        local tab = headingAt(self, used.tabs)
         tab:SetText(title)
         tab:ClearAllPoints()
-        tab:SetPoint("TOPLEFT", content, "TOPLEFT", PAD - 4, -y)
-        y = y + Theme.SECTION_TAB_HEIGHT + TAB_GAP
+        tab:SetPoint("TOPLEFT", content, "TOPLEFT", PAD, -y)
+        tab:SetWidth(INNER - (room or 0))
+        y = y + HEADING_HEIGHT + (gap or TAB_GAP)
     end
 
     local function button(text, style, x, action, disabled)
@@ -606,6 +628,7 @@ function Flyout:Rebuild(force)
         end
         widget:SetDisabled(disabled)
         widget.flyoutAction = action
+        widget.flyoutTooltip = nil
         widget.frame:ClearAllPoints()
         widget.frame:SetPoint("TOPLEFT", content, "TOPLEFT", x, -y)
         return widget
@@ -617,7 +640,7 @@ function Flyout:Rebuild(force)
         fontString:SetWidth(PAD + INNER - x)
         fontString:SetText(text)
         fontString:ClearAllPoints()
-        fontString:SetPoint("TOPLEFT", content, "TOPLEFT", x, -(y + 3))
+        fontString:SetPoint("TOPLEFT", content, "TOPLEFT", x, -(y + LINE_DROP))
         return fontString
     end
 
@@ -633,11 +656,11 @@ function Flyout:Rebuild(force)
             box:SetValue(checked)
             box.flyoutAction = onToggle
             box.frame:ClearAllPoints()
-            box.frame:SetPoint("TOPLEFT", content, "TOPLEFT", x, -(y - 1))
+            box.frame:SetPoint("TOPLEFT", content, "TOPLEFT", x, -y)
             x = x + BOX_SIZE + X_GAP
         end
         local fontString = line(text, x)
-        y = y + math.max(X_SIZE, measure(fontString, 12) + 3) + ENTRY_GAP
+        y = y + math.max(X_SIZE, measure(fontString, 12) + LINE_DROP) + ENTRY_GAP
         return remove, box
     end
 
@@ -648,11 +671,12 @@ function Flyout:Rebuild(force)
     local icons = { lock, compiler, bank, keys }
     lock:SetIcon(settings().lock and "flyout-lock" or "flyout-unlock")
     local iconWidth, iconHeight = Theme.PieceSize("flyout-lock")
-    local iconTop = y - math.floor((iconHeight - Theme.SECTION_TAB_HEIGHT) / 2)
+    local iconTop = y - math.floor((iconHeight - HEADING_HEIGHT) / 2)
     local iconRight = WIDTH - PAD
     for _, icon in ipairs(icons) do
         icon:SetFrameLevel(self.frame:GetFrameLevel() + 3)
     end
+    local shownIcons = 4
     lock:ClearAllPoints()
     lock:SetPoint("TOPLEFT", content, "TOPLEFT", iconRight - iconWidth, -iconTop)
     lock:Show()
@@ -666,16 +690,33 @@ function Flyout:Rebuild(force)
     keys:SetPoint("TOPLEFT", content, "TOPLEFT", iconRight - 4 * iconWidth - 3 * ICON_GAP, -iconTop)
     keys:Show()
 
-    sectionTab("Flags")
+    heading("Flags", shownIcons * (iconWidth + ICON_GAP) + BUTTON_GAP, FLAGS_GAP)
+    local rival = addon:RivalPlate()
+    self.rivalButton = button(rival.text, rival.style, PAD, function()
+        addon:RivalCommand("")
+    end)
+    self.rivalButton.flyoutTooltip = rival
+    local rivalName, rivalClass = self.rivalName, self.rivalClass
+    local class = rival.name and rival.class
+    rivalName:SetText(rival.name or "")
+    rivalName:SetPoint("TOPLEFT", content, "TOPLEFT", PAD + BUTTON_WIDTH + RIVAL_GAP,
+        class and -y or Theme.LabelY(rivalName, BUTTON_HEIGHT) - y)
+    rivalClass:SetText(class and addon.Bank.SectionName(class) or "")
+    rivalClass:SetPoint("TOPLEFT", content, "TOPLEFT", PAD + BUTTON_WIDTH + RIVAL_GAP, -(y + RIVAL_CLASS_Y))
+    local color = class and addon.ClassColor(class)
+    if color then
+        rivalClass:SetTextColor(color.r, color.g, color.b)
+    end
+    y = y + BUTTON_HEIGHT + ROW_GAP
     if #flags == 0 then
         local fontString = line(DIM .. "none yet (FLAG=NAME in a template)|r", PAD)
-        y = y + measure(fontString, 12) + 3 + ROW_GAP
+        y = y + measure(fontString, 12) + LINE_DROP + ROW_GAP
     end
     for index, flag in ipairs(flags) do
         local name = flag.name
         local column = (index - 1) % 2
-        local text = flag.on and ("|cffffd100" .. name .. ": ON|r") or (name .. ": off")
-        local widget = button(text, flag.on and "toggle" or "normal", PAD + column * (BUTTON_WIDTH + BUTTON_GAP),
+        -- The plate, not the words, says whether it is on.
+        local widget = button(name, flag.on and "flagon" or "flagoff", PAD + column * (BUTTON_WIDTH + BUTTON_GAP),
             function()
                 addon:FlagCommand(name)
             end)
@@ -686,7 +727,7 @@ function Flyout:Rebuild(force)
     end
 
     y = y + SECTION_GAP - ROW_GAP
-    sectionTab("Pins")
+    heading("Pins")
     self.classButton = button("CLASS", "normal", PAD, function()
         local member = addon.State:TargetMember()
         if member then
@@ -710,7 +751,7 @@ function Flyout:Rebuild(force)
 
     if #mutes > 0 then
         y = y + SECTION_GAP - ENTRY_GAP
-        sectionTab("Muted")
+        heading("Muted")
         for _, row in ipairs(mutes) do
             local mode, muted = row.mode, row.entry
             local text = mode .. ": " .. muted
@@ -731,7 +772,7 @@ function Flyout:Rebuild(force)
         y = y - ROW_GAP
     end
 
-    y = math.ceil(y + PAD)
+    y = math.ceil(y + PAD - RAIL)
 
     for index = used.buttons + 1, #self.buttons do
         self.buttons[index].frame:Hide()
@@ -744,31 +785,37 @@ function Flyout:Rebuild(force)
     for index = used.texts + 1, #self.texts do
         self.texts[index]:Hide()
     end
-    for index = used.tabs + 1, #self.sectionTabs do
-        self.sectionTabs[index]:Hide()
+    for index = used.tabs + 1, #self.headings do
+        self.headings[index]:Hide()
     end
 
-    -- Size: grows down to MAX_HEIGHT of the screen, then scrolls (the
+    -- Size: grows to MAX_HEIGHT of the screen, then scrolls (the
     -- panel widens for the bar so the rows keep their places).
     content:SetHeight(y)
+    y = y + 2 * RAIL
     self.contentHeight = y
     local limit = math.floor((UIParent:GetHeight() or 0) / uiPerUnit(self.frame) * MAX_HEIGHT)
     local bar = self.scrollbar
-    if limit > 0 and y > limit then
-        self.frame:SetHeight(limit)
+    local height = limit > 0 and math.min(y, limit) or y
+    self.frame:SetHeight(height)
+    if y > height then
         self.frame:SetWidth(WIDTH + BAR_WIDTH)
         local maximum = y - limit
+        Theme.SetThumbShare(bar, limit / y)
         bar:SetMinMaxValues(0, maximum)
         bar:Show()
         bar:SetValue(math.min(bar:GetValue() or 0, maximum))
         Bar_OnValueChanged(bar, bar:GetValue())
     else
-        self.frame:SetHeight(y)
         self.frame:SetWidth(WIDTH)
         bar:SetMinMaxValues(0, 0)
         bar:SetValue(0)
         bar:Hide()
         self.scroll:SetVerticalScroll(0)
     end
+    -- Its middle level with the tab's, whole pixels from the tab's top.
+    local rise = Theme.SnapToPixel(self.frame, (height - self.tabHeight) / 2)
+    self.frame:ClearAllPoints()
+    self.frame:SetPoint("TOPLEFT", self.tab, "TOPRIGHT", PANEL_GAP, rise)
     self.height = y
 end

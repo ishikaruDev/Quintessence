@@ -2,7 +2,7 @@
 ## Title: Quintessence
 ## Notes: Conditional compiler for floating secure macros.
 ## Author: Ishikaru
-## Version: 1.3.0
+## Version: 2.0.0
 ## SavedVariables: WMacroCompilerDB, QuintessenceBankDB
 ## OptionalDeps: !!!ClassicAPI
 
@@ -32,15 +32,26 @@ Compiler\UI.lua
 Compiler\GuideData.lua
 Compiler\Guide.lua
 Core\MinimapButton.lua
+Core\Settings.lua
 Compiler\Flyout.lua
+Compiler\Notify.lua
+Compiler\NotifyWindow.lua
 Compiler\API.lua
 Bank\Macros.lua
 Bank\Store.lua
 Bank\Loadouts.lua
+Bank\Exchange.lua
 Bank\UI.lua
 Bank\Settings.lua
+Bank\LoadoutsPage.lua
 Bank\Takeover.lua
 Core\Keys.lua
+Core\Keyboard.lua
+Core\GameKeys.lua
+Core\KeyProfiles.lua
+Core\ProfileRow.lua
+Core\GamePanel.lua
 Core\KeyPrompt.lua
+Core\BindMode.lua
 Core\KeyList.lua
 Bank\BindPad.lua

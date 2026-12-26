@@ -6,7 +6,7 @@ MinimapButton (addon.MinimapButton): the round brass flask button on the
 minimap edge. Left-click opens / closes the WMC window; drag it along the
 edge to move it. /qmc minimap hides or shows it.
 
-The art (Media/MinimapIcon.tga) carries its own brass ring, so the button is
+The art (Media/MinimapFlask.tga) carries its own brass ring, so the button is
 just that texture: no Blizzard tracking border around it. Positioning
 follows LibDBIcon's rules (not bundled): an angle around the minimap, on a
 circle for round minimaps and pushed out to the edge for square ones
@@ -20,7 +20,7 @@ addon.MinimapButton = MinimapButton
 local SIZE = 32
 local DEFAULT_ANGLE = 225 -- lower left, LibDBIcon's default
 local EDGE_OFFSET = 5     -- button centre beyond the minimap's edge
-local TEXTURE = addon.ThemeData.path .. "MinimapIcon"
+local TEXTURE = addon.ThemeData.path .. addon.ThemeData.minimap
 
 MinimapButton.SIZE = SIZE
 
@@ -214,12 +214,16 @@ function MinimapButton:IsShown()
     return self.button ~= nil and self.button:IsShown()
 end
 
+function MinimapButton:SetShown(on)
+    settings().hide = not on or nil
+    self:Refresh()
+    addon.Settings:Refresh()
+end
+
 -- /qmc minimap: hide / show.
 function MinimapButton:Toggle()
-    local saved = settings()
-    saved.hide = not saved.hide or nil
-    self:Refresh()
-    if saved.hide then
+    self:SetShown(settings().hide)
+    if settings().hide then
         addon:Print("Minimap button hidden. /qmc minimap shows it again.")
     else
         addon:Print("Minimap button shown.")

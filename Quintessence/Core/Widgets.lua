@@ -4,7 +4,7 @@ local Theme = addon.Theme
 
 --[[-----------------------------------------------------------------------------
 Small WMC-owned AceGUI widgets: WMC-Button, WMC-Spacer, WMC-TabStrip,
-WMC-Title, WMC-Section and WMC-Window. (Input controls -- edit box,
+WMC-RowLabel, WMC-Header, WMC-Section and WMC-Window. (Input controls -- edit box,
 dropdown, checkbox, icon, scroll frame -- are in Controls.lua.)
 
 All of them own their pools: AceGUI widgets are pooled and shared with every
@@ -15,32 +15,44 @@ theme (Theme.lua), so the look does not depend on ElvUI or any other skin.
 
 WMC-Button widget: every push button in the WMC window.
 
-Styles (SetStyle): "normal" (bronze plate), "red" (destructive: Delete),
-"toggle" (lit cyan lamp: a flag that is on), "close" (the window's square X)
+Styles (SetStyle): "normal" (brown), "red" (destructive: Delete), "gold" (a
+page's main action: Save), "flagoff", "flagon" and "flagrival" (a flag or the
+rival: a dark plate, its iris unlit, or a bone one, its iris green or red),
+"choice" and "choiceon" (one of a few, and the one chosen), "onband" (dark,
+for a brown band), "close" (the window's square X)
 and "pinx" (the small X that removes a pin). Each style has normal, hover,
 pressed and disabled art; labels are live text on a blank face.
 
-Methods: SetText, GetText, SetDisabled, SetStyle. Callback: OnClick.
+Methods: SetText, GetText, SetDisabled, SetStyle. Callbacks: OnClick,
+OnEnter, OnLeave.
 Field: alignoffset -- Flow-layout alignment (see UI.lua alignWithEditBox);
 reset to nil on every acquire.
 -------------------------------------------------------------------------------]]
 local Type, Version = "WMC-Button", 2
-local HEIGHT = 24
+local HEIGHT = 26
 
 local STYLES = {
     normal = { "button-normal", "button-hover", "button-pressed", "button-disabled" },
-    red = { "red-normal", "red-hover", "red-pressed", "button-disabled" },
-    toggle = { "toggle-on", "toggle-on-hover", "toggle-on", "button-disabled", textOffset = 8 },
-    close = { "close-normal", "close-hover", "close-pressed", "close-pressed", size = 29, height = 27, noText = true },
-    pinx = { "pin-x", "pin-x-hover", "pin-x-pressed", "pin-x-pressed", size = 18, noText = true },
+    red = { "red-normal", "red-hover", "red-pressed", "red-disabled" },
+    gold = { "gold-normal", "gold-hover", "gold-pressed", "gold-disabled", dark = true },
+    flagoff = { "flag-off", "flag-off-hover", "flag-off-pressed", "flag-off", textLeft = 14, font = "ButtonQuiet", hoverFont = "Button" },
+    flagon = { "flag-on", "flag-on-hover", "flag-on-pressed", "flag-on", textLeft = 14, dark = true },
+    flagrival = { "flag-rival", "flag-rival-hover", "flag-rival-pressed", "flag-rival", textLeft = 14, dark = true },
+    choice = { "choice-normal", "choice-hover", "choice-pressed", "choice-normal", font = "ButtonQuiet", hoverFont = "Button" },
+    choiceon = { "button-normal", "button-hover", "button-pressed", "button-normal" },
+    onband = { "choice-normal", "choice-hover", "choice-pressed", "choice-normal" },
+    close = { "window-close-normal", "window-close-hover", "window-close-pressed", "window-close-pressed", size = 26, noText = true },
+    pinx = { "pin-x", "pin-x-hover", "pin-x-pressed", "pin-x-pressed", size = 20, noText = true },
 }
 addon.ButtonStyles = STYLES
 
--- The label on its plate (Theme.LabelY), at the style's textOffset across.
+-- The label on its plate (Theme.LabelY): textLeft units from its left end, or
+-- in the middle.
 local function placeLabel(self)
     local spec = STYLES[self.style] or STYLES.normal
     self.label:ClearAllPoints()
-    self.label:SetPoint("TOP", self.frame, "TOP", spec.textOffset or 0,
+    local point = spec.textLeft and "TOPLEFT" or "TOP"
+    self.label:SetPoint(point, self.frame, point, spec.textLeft or 0,
         Theme.LabelY(self.label, math.floor((self.frame:GetHeight() or HEIGHT) + 0.5)))
 end
 
@@ -71,6 +83,7 @@ local function OnEnter(frame)
     local self = frame.obj
     self.hover = true
     UpdateLook(self)
+    self:Fire("OnEnter")
 end
 
 local function OnLeave(frame)
@@ -78,6 +91,7 @@ local function OnLeave(frame)
     self.hover = false
     self.down = false
     UpdateLook(self)
+    self:Fire("OnLeave")
 end
 
 local function OnMouseDown(frame, button)
@@ -137,6 +151,11 @@ local methods = {
         self.style = STYLES[style] and style or "normal"
         local spec = STYLES[self.style]
         placeLabel(self)
+        -- On a pale plate the name is dark, without a shadow.
+        self.label:SetShadowOffset(spec.dark and 0 or 1, spec.dark and 0 or -1)
+        local font = "QuintessenceFont" .. (spec.font or spec.dark and "ButtonDark" or "Button")
+        self.frame:SetNormalFontObject(_G[font])
+        self.frame:SetHighlightFontObject(_G[spec.hoverFont and "QuintessenceFont" .. spec.hoverFont or font])
         if spec.size then
             self:SetWidth(spec.size)
             self:SetHeight(spec.size)
@@ -231,31 +250,28 @@ and takes 60px of width from it, which fights the source TextArea's own
 box. This strip is only the tab row; the caller swaps the content itself.
 Tabs wrap onto extra rows when they do not fit; the widget's height follows.
 
-The caption and the tabs hang DROP units below the strip's own bottom edge,
-so they rest on the rim of the box laid out under the strip (the panel's
-rim is its art's top 1-3 rows) instead of floating just above it. They are
-kept a few frame levels above the strip so the box never draws over them.
+The tabs stand on the top edge of the box laid out under the strip. RestOn
+makes them and the caption the box's own children, drawn over it.
 
 Methods: SetCaption(text), SetTabs({ { value = v, text = t }, ... }),
-SelectTab(value) (look only -- fires nothing), GetSelected().
+SelectTab(value) (look only -- fires nothing), GetSelected(), RestOn(box)
+(the frame the strip stands on; until released).
 Callback: OnTabClicked(value, tabButton).
 -------------------------------------------------------------------------------]]
 do
     local StripType, StripVersion = "WMC-TabStrip", 3
-    local TAB_HEIGHT = 20
-    local ROW_GAP = 2
-    local TAB_GAP = 2
-    local TEXT_PADDING = 12 -- clear of the tab's slanted ends
-    local CAPTION_GAP = 6
-    local DROP = 2
-    local LEVEL_ABOVE = 4 -- above the next widget's box and its panel
-    addon.TAB_STRIP_DROP = DROP
+    local TAB_HEIGHT = 24
+    local ROW_GAP = 0
+    local TAB_GAP = 0
+    local TEXT_PADDING = 22 -- at each end of a tab
+    local TAB_MIN = 62
+    local CAPTION_GAP = 16
+    local LEVEL_ABOVE = 4 -- above the strip, or the box it stands on
 
     local function TabLook(button)
         local piece = button.selected and "tab-selected" or button.hovered and "tab-hover" or "tab-normal"
         button.slice:SetPiece(piece)
-        local shade = button.selected and 1 or 0.8
-        button.label:SetTextColor(shade, shade, shade)
+        button.label:SetTextColor(unpack((button.selected or button.hovered) and Theme.colors.ink or Theme.colors.label))
     end
 
     local function Tab_OnClick(button)
@@ -273,7 +289,7 @@ do
     end
 
     local function createTab(self)
-        local button = CreateFrame("Button", nil, self.frame)
+        local button = CreateFrame("Button", nil, self.box or self.frame)
         button:SetHeight(TAB_HEIGHT)
         button:RegisterForClicks("LeftButtonUp")
         button:SetScript("OnClick", Tab_OnClick)
@@ -281,8 +297,8 @@ do
         button:SetScript("OnLeave", Tab_OnLeave)
         button.obj = self
         button.slice = Theme.CreateSlice(button, "BACKGROUND")
-        local label = button:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
-        label:SetPoint("TOP", button, "TOP", 0, Theme.LabelY(label, TAB_HEIGHT) - 1)
+        local label = button:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
+        label:SetPoint("TOP", button, "TOP", 0, Theme.LabelY(label, TAB_HEIGHT))
         button.label = label
         TabLook(button)
         return button
@@ -292,7 +308,9 @@ do
     -- List/Flow layout is placing us -- it reads our height right after
     -- SetWidth, so it must not be asked to lay out again from in here.
     local function Layout(self, insideParentLayout)
-        local width = self.width or self.frame:GetWidth() or 0
+        -- AceGUI's SetFullWidth puts "fill" in self.width until a layout
+        -- gives the strip its real width.
+        local width = type(self.width) == "number" and self.width or self.frame:GetWidth() or 0
         local x = 0
         if self.captionText and self.captionText ~= "" then
             -- measured again, like the tabs below: it may have been measured
@@ -304,14 +322,14 @@ do
         local row = 0
         -- The parent's layout may have changed our frame level since the
         -- last pass (AceGUI sets it on AddChild): re-raise every time.
-        local level = (self.frame:GetFrameLevel() or 1) + LEVEL_ABOVE
+        local level = ((self.box or self.frame):GetFrameLevel() or 1) + LEVEL_ABOVE
         self.caption:SetFrameLevel(level)
         for index = 1, #self.tabList do
             local button = self.buttons[index]
             if not button then
                 break -- tabs still being built (SetTabs lays out again once done)
             end
-            local tabWidth = math.ceil(button.label:GetStringWidth() or 30) + 2 * TEXT_PADDING
+            local tabWidth = math.max(TAB_MIN, math.ceil(button.label:GetStringWidth() or 30) + 2 * TEXT_PADDING)
             if x > startX and width > 0 and x + tabWidth > width then
                 row = row + 1
                 x = startX
@@ -319,7 +337,7 @@ do
             button:SetWidth(tabWidth)
             button:SetFrameLevel(level)
             button:ClearAllPoints()
-            button:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x, -row * (TAB_HEIGHT + ROW_GAP) - DROP)
+            button:SetPoint("TOPLEFT", self.frame, "TOPLEFT", x, -row * (TAB_HEIGHT + ROW_GAP))
             x = x + tabWidth + TAB_GAP
         end
         local rows = row + 1
@@ -357,6 +375,20 @@ do
             self:SetCaption("")
             self:SetHeight(TAB_HEIGHT)
             self:SetWidth(200)
+        end,
+
+        ["OnRelease"] = function(self)
+            self:RestOn(nil)
+        end,
+
+        -- They stay placed by the strip's own frame.
+        ["RestOn"] = function(self, box)
+            self.box = box
+            self.caption:SetParent(box or self.frame)
+            for _, button in ipairs(self.buttons) do
+                button:SetParent(box or self.frame)
+            end
+            Layout(self)
         end,
 
         ["OnWidthSet"] = function(self, width)
@@ -414,9 +446,9 @@ do
     local function StripConstructor()
         local frame = CreateFrame("Frame", nil, UIParent)
         frame:Hide()
-        -- The caption sits on the first tab row's baseline (both DROP low).
-        local caption = Theme.CreateSectionTab(frame)
-        caption:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", 0, -TAB_HEIGHT - DROP)
+        -- The caption stands as over any box, on the first tab row's baseline.
+        local caption = Theme.CreateHeading(frame)
+        caption:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
         local widget = {
             frame = frame,
             caption = caption,
@@ -434,112 +466,214 @@ do
 end
 
 --[[-----------------------------------------------------------------------------
-WMC-Title widget: the editor's heading ("Rogue / MWD3B2"): large gold text on
-a dark bronze plate (the guide's topic-row plate, taller: "heading-plate";
-sized to the text, at
-least PLATE_MIN_WIDTH wide), with a
-divider running on from the plate's point to the right edge. Methods:
-SetText, GetText, SetRightInset(units) (the plate and divider stop that far
-short of the right edge, leaving room for something placed there; reset on
-acquire).
+"WMC-Fixed" layout: every child at its own place, from the content's top
+left: userdata "x" and "y" (0 when not set). The group is as tall as its
+lowest child reaches.
+-------------------------------------------------------------------------------]]
+AceGUI:RegisterLayout("WMC-Fixed", function(content, children)
+    local bottom = 0
+    for _, child in ipairs(children) do
+        local x, y = child:GetUserData("x") or 0, child:GetUserData("y") or 0
+        local frame = child.frame
+        frame:ClearAllPoints()
+        frame:SetPoint("TOPLEFT", content, "TOPLEFT", x, -y)
+        frame:Show()
+        bottom = math.max(bottom, y + (frame.height or frame:GetHeight() or 0))
+    end
+    local owner = content.obj
+    if owner and owner.LayoutFinished then
+        owner:LayoutFinished(nil, bottom)
+    end
+end)
+
+--[[-----------------------------------------------------------------------------
+WMC-RowLabel widget: the name of a field, left of it on its row.
+Methods: SetText, GetText, SetDisabled.
 -------------------------------------------------------------------------------]]
 do
-    local TitleType, TitleVersion = "WMC-Title", 4
-    local TITLE_HEIGHT = 34
-    -- Text inside the plate: clear of its brass cap (left) and point (right).
-    local PLATE_PAD_LEFT = 20
-    local PLATE_PAD_RIGHT = 18
-    -- A short name ("M3") still gets a proper plate, not a stub.
-    local PLATE_MIN_WIDTH = 160
-    -- The heading font is the large gold one at this size, lifted a little,
-    -- so descenders ("g") stay inside the plate's inner gold line.
-    local FONT_SIZE = 14
-    local TEXT_LIFT = 1
-    local DIVIDER_GAP = 4
+    local LabelType, LabelVersion = "WMC-RowLabel", 1
+    local ROW_HEIGHT = 26 -- a field's
 
-    -- Sizes the plate to the text (no wider than the room left) and runs the
-    -- divider from its point to the inset.
-    local function Layout(self)
-        -- Measured with no width set: a width-limited font string reports
-        -- the width of its shortened ("...") text.
-        self.label:SetWidth(0)
-        local textWidth = self.label.GetStringWidth and self.label:GetStringWidth()
-        textWidth = type(textWidth) == "number" and math.ceil(textWidth) or 0
-        local room = (self.frame.width or self.frame:GetWidth() or 0) - self.rightInset
-        local plateWidth = math.max(PLATE_MIN_WIDTH, textWidth + PLATE_PAD_LEFT + PLATE_PAD_RIGHT)
-        if room > 0 then
-            plateWidth = math.min(plateWidth, room)
-        end
-        self.plate:SetWidth(plateWidth)
-        self.label:SetWidth(math.max(1, plateWidth - PLATE_PAD_LEFT - PLATE_PAD_RIGHT))
-        self.divider:ClearAllPoints()
-        self.divider:SetPoint("LEFT", self.plate, "RIGHT", DIVIDER_GAP, 0)
-        self.divider:SetPoint("RIGHT", self.frame, "RIGHT", -self.rightInset, 0)
-    end
-
-    local titleMethods = {
+    local labelMethods = {
         ["OnAcquire"] = function(self)
-            self.rightInset = 0
             self:SetText("")
-            self:SetHeight(TITLE_HEIGHT)
-            self:SetWidth(200)
+            self:SetHeight(ROW_HEIGHT)
         end,
 
         ["SetText"] = function(self, text)
-            self.text = text or ""
-            self.label:SetText(self.text)
-            Layout(self)
+            self.label:SetText(text or "")
+            self:SetWidth(math.max(1, math.ceil(self.label:GetStringWidth() or 0)))
         end,
 
         ["GetText"] = function(self)
-            return self.text
-        end,
-
-        ["SetRightInset"] = function(self, units)
-            self.rightInset = units or 0
-            Layout(self)
-        end,
-
-        ["OnWidthSet"] = function(self, width)
-            self.frame.width = width
-            Layout(self)
+            return self.label:GetText()
         end,
     }
 
-    local function TitleConstructor()
+    local function LabelConstructor()
         local frame = CreateFrame("Frame", nil, UIParent)
         frame:Hide()
-        local plate = CreateFrame("Frame", nil, frame)
-        plate:SetHeight(select(2, Theme.PieceSize("heading-plate")))
-        plate:SetPoint("LEFT", frame, "LEFT", 0, 0)
-        local slice = Theme.CreateSlice(plate, "BACKGROUND")
-        slice:SetPiece("heading-plate")
-        local label = plate:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalLarge")
-        label:SetPoint("LEFT", plate, "LEFT", PLATE_PAD_LEFT, TEXT_LIFT)
-        local fontFile, _, fontFlags
-        if QuintessenceFontNormalLarge and QuintessenceFontNormalLarge.GetFont then
-            fontFile, _, fontFlags = QuintessenceFontNormalLarge:GetFont()
-        end
-        if fontFile and label.SetFont then
-            label:SetFont(fontFile, FONT_SIZE, fontFlags)
-        end
-        -- One line: a name too long for the room is cut short.
-        label:SetHeight(FONT_SIZE + 2)
+        local label = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormal")
+        label:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, Theme.LabelY(label, ROW_HEIGHT))
         label:SetJustifyH("LEFT")
-        label:SetTextColor(unpack(Theme.colors.title))
-        local divider = CreateFrame("Frame", nil, frame)
-        divider:SetHeight(select(2, Theme.PieceSize("divider")))
-        local dividerSlice = Theme.CreateSlice(divider, "ARTWORK")
-        dividerSlice:SetPiece("divider")
-        local widget = { frame = frame, plate = plate, label = label, divider = divider, text = "",
-            rightInset = 0, type = TitleType }
-        for method, func in pairs(titleMethods) do
+        local widget = { frame = frame, label = label, type = LabelType }
+        for method, func in pairs(labelMethods) do
             widget[method] = func
         end
         return AceGUI:RegisterAsWidget(widget)
     end
 
-    AceGUI:RegisterWidgetType(TitleType, TitleConstructor, TitleVersion)
+    AceGUI:RegisterWidgetType(LabelType, LabelConstructor, LabelVersion)
+end
+
+--[[-----------------------------------------------------------------------------
+WMC-Header container: the plate at the head of an editor: the name of what is
+open and a line under it, right of the icon's place. Its children (the icon,
+Enabled) are laid out on it by its owner's SetLayout("WMC-Fixed"): AceGUI
+gives every new container "List".
+Methods: SetTitle, GetTitle, SetNote, GetNote.
+-------------------------------------------------------------------------------]]
+do
+    local HeaderType, HeaderVersion = "WMC-Header", 1
+    local HEIGHT = 44
+    local TEXT_LEFT = 54
+    local TITLE_TOP, TITLE_HEIGHT = 1, 24
+    local NOTE_TOP, NOTE_HEIGHT = 22, 16
+    local TEXT_RIGHT = 110 -- kept clear for what stands at the right end
+
+    local headerMethods = {
+        ["OnAcquire"] = function(self)
+            self:SetTitle("")
+            self:SetNote("")
+            self.noAutoHeight = true
+            self:SetHeight(HEIGHT)
+        end,
+
+        ["SetTitle"] = function(self, text)
+            self.titleLabel:SetText(text or "")
+        end,
+
+        ["GetTitle"] = function(self)
+            return self.titleLabel:GetText()
+        end,
+
+        ["SetNote"] = function(self, text)
+            self.noteLabel:SetText(text or "")
+        end,
+
+        ["GetNote"] = function(self)
+            return self.noteLabel:GetText()
+        end,
+
+        ["LayoutFinished"] = function() end,
+
+        ["OnWidthSet"] = function(self, width)
+            self.content.width = width
+        end,
+
+        ["OnHeightSet"] = function(self, height)
+            self.content.height = height
+        end,
+    }
+
+    local function HeaderConstructor()
+        local frame = CreateFrame("Frame", nil, UIParent)
+        frame:Hide()
+        Theme.CreateSlice(frame, "BACKGROUND"):SetPiece("header")
+        local content = CreateFrame("Frame", nil, frame)
+        content:SetAllPoints(frame)
+        local function line(font, top, height)
+            local text = frame:CreateFontString(nil, "OVERLAY", font)
+            text:SetPoint("TOPLEFT", frame, "TOPLEFT", TEXT_LEFT, -top + Theme.LabelY(text, height))
+            text:SetPoint("RIGHT", frame, "RIGHT", -TEXT_RIGHT, 0)
+            text:SetHeight(height)
+            text:SetJustifyH("LEFT")
+            text:SetJustifyV("TOP")
+            return text
+        end
+        local widget = {
+            frame = frame,
+            content = content,
+            titleLabel = line("QuintessenceFontHeader", TITLE_TOP, TITLE_HEIGHT),
+            noteLabel = line("QuintessenceFontNormal", NOTE_TOP, NOTE_HEIGHT),
+            type = HeaderType,
+        }
+        for method, func in pairs(headerMethods) do
+            widget[method] = func
+        end
+        return AceGUI:RegisterAsContainer(widget)
+    end
+
+    AceGUI:RegisterWidgetType(HeaderType, HeaderConstructor, HeaderVersion)
+end
+
+--[[-----------------------------------------------------------------------------
+The window's pages: tabs down its left side.
+addon.CreatePageTabs(window, tabs): tabs = { { value, sign, text, onClick } },
+sign naming the art ("tab-<sign>"). Returns a frame with Select(value) (look
+only) and buttons[value].
+-------------------------------------------------------------------------------]]
+do
+    local LEFT, TOP, GAP = 8, 59, 4 -- from the window's top left
+    local SIGN_TOP, LABEL_HEIGHT, LABEL_TOP = 9, 18, 40
+
+    local function Look(button)
+        local on = button.selected
+        Theme.SetPiece(button.plate, on and "side-tab-selected" or button.hovered and "side-tab-hover" or "side-tab")
+        Theme.SetPiece(button.sign, "tab-" .. button.signName .. (on and "-on" or ""))
+        button.label:SetTextColor(unpack((on or button.hovered) and Theme.colors.ink or Theme.colors.label))
+    end
+
+    function addon.CreatePageTabs(window, tabs)
+        local strip = CreateFrame("Frame", nil, window)
+        local width, height = Theme.PieceSize("side-tab")
+        strip:SetPoint("TOPLEFT", window, "TOPLEFT", LEFT, -TOP)
+        strip:SetWidth(width)
+        strip:SetHeight(#tabs * (height + GAP))
+        strip:SetFrameLevel(window:GetFrameLevel() + Theme.FRAME_ART_LEVEL + 1)
+        strip.buttons = {}
+        for index, tab in ipairs(tabs) do
+            local button = CreateFrame("Button", nil, strip)
+            button:SetWidth(width)
+            button:SetHeight(height)
+            button:SetPoint("TOPLEFT", strip, "TOPLEFT", 0, -(index - 1) * (height + GAP))
+            button.signName = tab.sign
+            button.plate = button:CreateTexture(nil, "BACKGROUND")
+            button.plate:SetAllPoints(button)
+            button.sign = button:CreateTexture(nil, "ARTWORK")
+            local signWidth, signHeight = Theme.PieceSize("tab-" .. tab.sign)
+            button.sign:SetWidth(signWidth)
+            button.sign:SetHeight(signHeight)
+            button.sign:SetPoint("TOPLEFT", button, "TOPLEFT", (width - signWidth) / 2 + 1, -SIGN_TOP)
+            button.label = button:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormal")
+            button.label:SetPoint("TOP", button, "TOP", 1, -LABEL_TOP + Theme.LabelY(button.label, LABEL_HEIGHT))
+            button.label:SetText(tab.text)
+            button:SetScript("OnEnter", function(self)
+                self.hovered = true
+                Look(self)
+            end)
+            button:SetScript("OnLeave", function(self)
+                self.hovered = false
+                Look(self)
+            end)
+            button:SetScript("OnClick", function()
+                if PlaySound then
+                    PlaySound("igCharacterInfoTab")
+                end
+                tab.onClick()
+            end)
+            Look(button)
+            strip.buttons[tab.value] = button
+        end
+        function strip:Select(value)
+            self.selected = value
+            for key, button in pairs(self.buttons) do
+                button.selected = key == value
+                Look(button)
+            end
+        end
+        return strip
+    end
 end
 
 --[[-----------------------------------------------------------------------------
@@ -547,20 +681,15 @@ WMC-Section container: a panel with a gold section tab on its top-left
 corner ("BUTTON", "FORMS", "STATE"); children are laid out inside it (List
 layout by default) and the section grows to fit them.
 
-The panel stops Theme.BOX_RIGHT_INSET short of the widget's right edge: the
-text areas above (source, preview) keep that column for their scrollbar, so
-all five boxes share the same left and right edges.
+The panel is as wide as the widget, as the text areas above it, whose
+scrollbars are inside their boxes.
 Methods: SetTitle(text), GetText() (the title as given).
 -------------------------------------------------------------------------------]]
 do
     local SectionType, SectionVersion = "WMC-Section", 2
-    local TAB_HEIGHT = Theme.SECTION_TAB_HEIGHT
     local PAD_X = 10
-    local PAD_TOP = TAB_HEIGHT + 4
-    local PAD_BOTTOM = 9
-    local RIGHT_INSET = Theme.BOX_RIGHT_INSET
-    addon.SECTION_RIGHT_INSET = RIGHT_INSET
-
+    local PAD_TOP = Theme.HEADING_RISE + 12
+    local PAD_BOTTOM = 10
     local sectionMethods = {
         ["OnAcquire"] = function(self)
             self:SetTitle("")
@@ -570,15 +699,14 @@ do
 
         ["SetTitle"] = function(self, text)
             self.title = text or ""
-            self.tab:SetText(text or "")
+            self.heading:SetText(text or "")
             if text and text ~= "" then
-                self.tab:Show()
+                self.heading:Show()
             else
-                self.tab:Hide()
+                self.heading:Hide()
             end
         end,
 
-        -- The title as given (the tab shows it in capitals).
         ["GetText"] = function(self)
             return self.title
         end,
@@ -592,7 +720,7 @@ do
 
         ["OnWidthSet"] = function(self, width)
             local content = self.content
-            local contentWidth = math.max(0, width - RIGHT_INSET - 2 * PAD_X)
+            local contentWidth = math.max(0, width - 2 * PAD_X)
             content:SetWidth(contentWidth)
             content.width = contentWidth
         end,
@@ -608,24 +736,25 @@ do
     local function SectionConstructor()
         local frame = CreateFrame("Frame", nil, UIParent)
         frame:Hide()
-        -- The panel starts at the tab's middle, so the tab sits on its edge.
+        -- The heading stands over the panel.
         local panelFrame = CreateFrame("Frame", nil, frame)
-        panelFrame:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -math.floor(TAB_HEIGHT / 2))
-        panelFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -RIGHT_INSET, 0)
+        panelFrame:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -Theme.HEADING_RISE)
+        panelFrame:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
         local panel = Theme.CreatePanel(panelFrame)
-        local tab = Theme.CreateSectionTab(frame)
-        tab:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-        tab:SetFrameLevel(panelFrame:GetFrameLevel() + 2)
+        local heading = Theme.CreateHeading(panelFrame, true)
+        heading:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+        heading:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+        heading:SetFrameLevel(panelFrame:GetFrameLevel() + 3)
         local content = CreateFrame("Frame", nil, frame)
         content:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD_X, -PAD_TOP)
-        content:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -(RIGHT_INSET + PAD_X), -PAD_TOP)
+        content:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD_X, -PAD_TOP)
         content:SetHeight(1)
         local widget = {
             frame = frame,
             content = content,
             panel = panel,
             panelFrame = panelFrame,
-            tab = tab,
+            heading = heading,
             type = SectionType,
         }
         for method, func in pairs(sectionMethods) do
@@ -642,40 +771,34 @@ WMC-Window container: a fixed-size window in a composed frame (replaces
 AceGUI's Frame for the main window, Quintessence Macros and the
 export/import window).
 
-SetFrameStyle("main" | "bank" | "text") picks the frame art and size (fixed:
-the frame is composed offline for that size). The title is live text on the
-hanging plaque, which is also the drag handle; the close button sits in the
-top-right housing, under its rim. A style in Theme.POPUP_FRAMES ("text")
-has the popups' look instead (SetPopupLook): the title on the gold tab,
-which is the drag handle, and no X (the window's own Close button, at
-the bottom, closes it). No status bar.
+SetFrameStyle("main" | "text") picks the frame art and size (fixed: the frame
+is composed offline for that size). The title is drawn on the frame's title
+band, which is also the drag handle; the close button sits at the band's end.
+A style in Theme.POPUP_FRAMES ("text") has the popups' look instead
+(SetPopupLook): their page, the title at its top, which is the drag handle,
+and a plain X. No status bar.
 
 API kept from AceGUI's Frame, so UI.lua's calls stay the same: SetTitle
-(which also takes shorter fallbacks: SetTitle(long, short, ...)),
-SetStatusText (no-op), SetStatusTable, ApplyStatus, Show, Hide, and the
-fields frame, content, title (drag handle), titletext, closebutton.
+(which also takes shorter fallbacks: SetTitle(long, short, ...); a popup look
+shows the last), SetStatusText (no-op), SetStatusTable, ApplyStatus, Show,
+Hide, and the fields frame, content, title (drag handle), closebutton.
 Callback: OnClose.
 -------------------------------------------------------------------------------]]
 do
     local WindowType, WindowVersion = "WMC-Window", 1
-
-    local TAB_HALF = math.floor(Theme.SECTION_TAB_HEIGHT / 2) -- the popup look's panel starts at its tab's middle
 
     local function Frame_OnClose(frame)
         frame.obj:Fire("OnClose")
     end
 
     -- Also on a UI scale or screen size change: the windows' own scale
-    -- follows (Theme.AddonScale), then the title's fit.
+    -- follows (Theme.AddonScale).
     local function Frame_OnShow(frame)
         local self = frame.obj
         if not self then
             return
         end
         self:ApplyScale()
-        if self.titles then
-            self:FitTitle()
-        end
     end
 
     local function Frame_OnMouseDown()
@@ -741,9 +864,7 @@ do
             end
             if self.popupLook then
                 self.popupLook.body:Hide()
-                self.popupLook.tab:Hide()
             end
-            self.titletext:Show()
             if not self.arts[style] then
                 self.arts[style] = Theme.BuildFrameArt(frame, style)
             end
@@ -757,53 +878,20 @@ do
             content:SetPoint("TOPLEFT", frame, "TOPLEFT", insets.left, -insets.top)
             content:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -insets.right, insets.bottom)
 
-            -- Drag handle and title text: the plaque's face.
+            -- Drag handle: the title band, whose art has the name.
             local fx0, fy0, fx1, fy1 = Theme.Rect(style, "face")
             local title = self.title
             title:ClearAllPoints()
             title:SetPoint("TOPLEFT", frame, "TOPLEFT", math.floor(fx0), -math.floor(fy0))
             title:SetPoint("BOTTOMRIGHT", frame, "TOPLEFT", math.ceil(fx1), -math.ceil(fy1))
-            title:SetFrameLevel(frame:GetFrameLevel() + 20 + Theme.FRAME_ART_LEVELS)
-            -- above the art and its layers, so a modal veil darkens it
-            -- separately. A dark title is left as it is: faded, it all but
-            -- vanished into its darkened plate.
-            frame.wmcDimFrames = Theme.TITLE_DARK[style] and {} or { title }
-            local titletext = self.titletext
-            titletext:ClearAllPoints()
-            titletext:SetPoint("CENTER", title, "CENTER", 0, Theme.TITLE_LIFT[style] or 0)
-            if Theme.TITLE_DARK[style] then
-                titletext:SetTextColor(unpack(Theme.colors.tabText))
-                if titletext.SetShadowColor then
-                    titletext:SetShadowColor(0, 0, 0, 0)
-                end
-            else
-                titletext:SetTextColor(unpack(Theme.colors.windowTitle))
-                if titletext.SetShadowColor then
-                    titletext:SetShadowColor(0, 0, 0, 1)
-                end
-            end
-            if self.titles then
-                self:FitTitle()
-            elseif self.titletext.SetFont then
-                self.titletext:SetFont(Theme.TITLE_FONT, Theme.TITLE_FONT_SIZES[style] or Theme.TITLE_FONT_SIZE)
-            end
+            title:SetFrameLevel(frame:GetFrameLevel() + Theme.FRAME_ART_LEVEL + 1)
+            content:SetFrameLevel(frame:GetFrameLevel() + Theme.FRAME_ART_LEVEL + 1)
 
-            -- Close button: centred on the housing's opening, a few units
-            -- bigger so the housing's rim (drawn above it) overlaps its edge.
-            -- Placed at whole units: at a half unit the client snaps it a
-            -- pixel to one side, and the rim hides more of that side. Its
-            -- width is the one that centres it on whole units (the opening's
-            -- centre is 941.5, 16: at 29 x 27 it sits at 927, 3, where the
-            -- art's plate fills the opening, CLOSE_PLATE in build_theme.py).
-            -- A frame with a column as its right edge has its own button
-            -- (frameData.close: piece prefix, width, height), sized for the
-            -- column's socket: 35 x 36 around its 31 x 32 opening, centred
-            -- on 989.5, 11.
+            -- Close button: centred on its bezel's opening, a little bigger so
+            -- the bezel (drawn above it) overlaps its edge, at whole units: at
+            -- a half unit the client snaps it a pixel to one side.
             local hx0, hy0, hx1, hy1 = Theme.Rect(style, "hole")
-            local prefix, width, height = "close", addon.ButtonStyles.close.size, addon.ButtonStyles.close.height
-            if frameData.close then
-                prefix, width, height = unpack(frameData.close)
-            end
+            local prefix, width, height = unpack(frameData.close)
             local close = self.closebutton
             Theme.SetButtonPiece(close, "Normal", prefix .. "-normal")
             Theme.SetButtonPiece(close, "Pushed", prefix .. "-pressed")
@@ -818,41 +906,30 @@ do
 
             self:SetWidth(frameData.width)
             self:SetHeight(frameData.height)
-            -- Keep the art above the window (plaque, crest) on screen too.
+            -- Keep the art above the window on screen too.
             if frame.SetClampRectInsets then
                 -- (and the art past its right edge: a column's)
                 frame:SetClampRectInsets(0, math.max(0, (frameData.reach or 0) - frameData.width), Theme.ArtAbove(style), 0)
             end
         end,
 
-        -- The popup look (Theme.POPUP_FRAMES): the panel with its shadow and
-        -- dark-iron inside, the gold tab with the title, which is also the
-        -- drag handle; no X (the window has a Close button of its own).
+        -- The popup look (Theme.POPUP_FRAMES): the popups' page, its name at
+        -- its top, the drag handle over it, and an X without a plate.
         ["SetPopupLook"] = function(self, popup)
             local frame = self.frame
             local look = self.popupLook
             if not look then
                 local body = CreateFrame("Frame", nil, frame)
-                body:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -TAB_HALF)
-                body:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
-                look = { body = body }
-                look.shadow = Theme.CreateShadow(body)
-                look.panel = Theme.CreatePanel(body, "BACKGROUND")
-                look.background = Theme.CreateBackground(body, "BORDER", 0)
-                look.tab = Theme.CreateSectionTab(frame)
-                look.tab:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+                body:SetAllPoints(frame)
+                look = { body = body, page = Theme.CreatePopupPage(body), title = Theme.CreatePopupTitle(body, 26) }
                 self.popupLook = look
             end
-            -- under the content (the window's other children), the tab over it
+            -- under the content (the window's other children)
             look.body:SetFrameLevel(frame:GetFrameLevel())
-            look.tab:SetFrameLevel(frame:GetFrameLevel() + 2)
             look.body:Show()
-            look.tab:Show()
             if frame.wmcBackground then
                 frame.wmcBackground:Hide() -- a frame style's dark iron
             end
-            local rim = Theme.POPUP_RIM
-            look.background:Layout(rim, rim, popup.width - 2 * rim, popup.height - TAB_HALF - 2 * rim)
 
             local insets = popup.insets
             self.insets = insets
@@ -863,17 +940,24 @@ do
 
             local title = self.title
             title:ClearAllPoints()
-            title:SetPoint("TOPLEFT", look.tab, "TOPLEFT", 0, 0)
-            title:SetPoint("BOTTOMRIGHT", look.tab, "BOTTOMRIGHT", 0, 0)
-            title:SetFrameLevel(look.tab:GetFrameLevel() + 1)
-            frame.wmcDimFrames = { title, look.tab }
-            self.titletext:Hide()
+            title:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+            title:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", 0, -Theme.POPUP_TITLE_HEIGHT)
+            title:SetFrameLevel(frame:GetFrameLevel() + 2)
             if self.titles then
-                self:FitTitle()
+                self:ShowTitle()
             end
 
-            -- no X: the window has a Close button of its own
-            self.closebutton:Hide()
+            local close = self.closebutton
+            local size = Theme.PieceSize("pin-x")
+            Theme.SetButtonPiece(close, "Normal", "pin-x")
+            Theme.SetButtonPiece(close, "Pushed", "pin-x-pressed")
+            Theme.SetButtonPiece(close, "Highlight", "pin-x-hover")
+            close:ClearAllPoints()
+            close:SetWidth(size)
+            close:SetHeight(size)
+            close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -9, -9)
+            close:SetFrameLevel(title:GetFrameLevel() + 1)
+            close:Show()
 
             self:SetWidth(popup.width)
             self:SetHeight(popup.height)
@@ -896,46 +980,16 @@ do
             content.height = contentHeight
         end,
 
-        -- SetTitle(title, shorter...): the first that fits the plaque's face
-        -- is shown; if none does, the font steps down a few points, and only
-        -- then is the last cut short with "...".
+        -- SetTitle(title, shorter...): a popup look shows the last one; a
+        -- frame's art has its name.
         ["SetTitle"] = function(self, ...)
             self.titles = { ... }
-            self:FitTitle()
+            self:ShowTitle()
         end,
 
-        -- Also run on show and on a UI scale change: the font's size in
-        -- pixels is rounded, so how wide the title draws depends on the scale.
-        ["FitTitle"] = function(self)
-            local titles, text = self.titles or {}, self.titletext
-            local popup = Theme.POPUP_FRAMES[self.style]
-            if popup then
-                -- on the tab, in its capitals
-                local tab = self.popupLook.tab
-                local upper = {}
-                for index, title in ipairs(titles) do
-                    upper[index] = string.upper(title)
-                end
-                local room = popup.width - Theme.SECTION_TAB_PADDING - Theme.POPUP_TAB_MARGIN
-                tab.label = Theme.FitText(tab.text, room, upper)
-                tab:SetWidth(math.ceil(tab.text:GetStringWidth() or 0) + Theme.SECTION_TAB_PADDING)
-                return
-            end
-            local fx0, _, fx1 = Theme.Rect(self.style, "face")
-            local width = fx1 - fx0 - 2 * Theme.TITLE_PAD
-            local size = Theme.TITLE_FONT_SIZES[self.style] or Theme.TITLE_FONT_SIZE
-            if not text.SetFont then
-                Theme.FitText(text, width, titles)
-                return
-            end
-            for step = 0, Theme.TITLE_SHRINK do
-                text:SetFont(Theme.TITLE_FONT, size - step)
-                local shown = Theme.FitText(text, width, titles)
-                for _, title in ipairs(titles) do
-                    if shown == title then
-                        return
-                    end
-                end
+        ["ShowTitle"] = function(self)
+            if Theme.POPUP_FRAMES[self.style] then
+                self.popupLook.title:SetText(self.titles[#self.titles] or "")
             end
         end,
 
@@ -972,7 +1026,7 @@ do
                 top = (UIParent:GetHeight() * scale + height) / 2
             end
             if top and left then
-                frame:SetPoint("TOP", UIParent, "BOTTOM", 0, Theme.SnapToPixel(frame, top))
+                frame:SetPoint("TOP", UIParent, "BOTTOM", 0, Theme.SnapTop(frame, top))
                 frame:SetPoint("LEFT", UIParent, "LEFT", Theme.SnapToPixel(frame, left), 0)
             else
                 frame:SetPoint("CENTER")
@@ -1020,25 +1074,9 @@ do
         title:SetScript("OnMouseDown", Title_OnMouseDown)
         title:SetScript("OnMouseUp", Title_OnMouseUp)
 
-        -- A font object first, so a client without the title font still
-        -- shows the text.
-        local titletext = title:CreateFontString(nil, "OVERLAY")
-        titletext:SetFontObject(QuintessenceFontNormalLarge)
-        if titletext.SetFont then
-            titletext:SetFont(Theme.TITLE_FONT, Theme.TITLE_FONT_SIZE)
-        end
-        titletext:SetPoint("CENTER", title, "CENTER", 0, 2) -- per frame in SetFrameStyle (Theme.TITLE_LIFT)
-        titletext:SetTextColor(unpack(Theme.colors.windowTitle))
-        if titletext.SetShadowColor then
-            titletext:SetShadowColor(0, 0, 0, 1)
-            titletext:SetShadowOffset(1, -1)
-        end
-
+        -- (its art is the frame style's: SetFrameStyle)
         local closebutton = CreateFrame("Button", nil, frame)
         closebutton.window = frame
-        Theme.SetButtonPiece(closebutton, "Normal", "close-normal")
-        Theme.SetButtonPiece(closebutton, "Pushed", "close-pressed")
-        Theme.SetButtonPiece(closebutton, "Highlight", "close-hover")
         closebutton:SetScript("OnClick", Close_OnClick)
         Theme.HideHoverWhileHeld(closebutton)
 
@@ -1047,7 +1085,6 @@ do
         local widget = {
             localstatus = {},
             title = title,
-            titletext = titletext,
             closebutton = closebutton,
             content = content,
             frame = frame,

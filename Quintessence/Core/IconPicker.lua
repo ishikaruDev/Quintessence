@@ -4,8 +4,7 @@ local Theme = addon.Theme
 
 --[[-----------------------------------------------------------------------------
 IconPicker (addon.IconPicker): WMC's own icon chooser, in the dialogs' look
-(popup style A: panel border, dark iron inside the rim, gold section tab
-"CHOOSE ICON", soft shadow, veil over the main window). It never touches
+(Theme.CreatePopupLook, "Choose icon", a veil over the main window). It never touches
 Blizzard's MacroPopupFrame: that frame belongs to the native macro UI (and
 ElvUI skins it).
 
@@ -46,32 +45,36 @@ addon.IconPicker = IconPicker
 
 local COLUMNS, ROWS = 8, 5
 local SLOTS = COLUMNS * ROWS
-local CELL = 32           -- icon + its rim
-local CELL_GAP = 4
+local CELL = Theme.SLOT_SIZE
+local CELL_GAP = 3
 local PITCH = CELL + CELL_GAP
 local GRID_WIDTH = COLUMNS * PITCH - CELL_GAP
 local GRID_HEIGHT = ROWS * PITCH - CELL_GAP
 
-local RIM = 5             -- the panel art's rim
-local PAD = 18
-local BAR_GAP = 6
+local PAD = Theme.POPUP_PAD
+local MARGIN = 12         -- round the grid in its well
+local BAR_GAP = 8
+local BAR_INSET = 6       -- the scrollbar's, from the well's sides
 local BAR = Theme.SCROLLBAR_WIDTH
-local WIDTH = PAD + GRID_WIDTH + BAR_GAP + BAR + PAD
-local TAB_HALF = math.floor(Theme.SECTION_TAB_HEIGHT / 2)
+local BAR_ARROW = Theme.SCROLL_ARROW_HEIGHT
+local WELL_WIDTH = MARGIN + GRID_WIDTH + BAR_GAP + BAR + BAR_INSET
+local WELL_HEIGHT = GRID_HEIGHT + 2 * MARGIN
+local WIDTH = WELL_WIDTH + 2 * PAD
 
-local PREVIEW_ICON = 28
-local PREVIEW_SLOT = math.floor(PREVIEW_ICON * 34 / 24 + 0.5) -- the slot art's opening is 24 of its 34
-local FIELD_HEIGHT = 24
+local PREVIEW_ICON = 46
+local PREVIEW_SLOT = 50
+local FIELD_HEIGHT = 26
 local BUTTON_WIDTH = 88
-local BUTTON_HEIGHT = 24
+local BUTTON_HEIGHT = 26
 local BUTTON_GAP = 10
 local ROW_GAP = 10
 
-local PREVIEW_TOP = Theme.SECTION_TAB_HEIGHT + 12
-local SEARCH_TOP = PREVIEW_TOP + PREVIEW_SLOT + ROW_GAP
-local GRID_TOP = SEARCH_TOP + FIELD_HEIGHT + ROW_GAP
-local BUTTONS_TOP = GRID_TOP + GRID_HEIGHT + 14
-local HEIGHT = BUTTONS_TOP + BUTTON_HEIGHT + 16
+local PREVIEW_TOP = Theme.POPUP_CONTENT_TOP
+local SEARCH_TOP = PREVIEW_TOP + PREVIEW_SLOT + 8
+local WELL_TOP = SEARCH_TOP + FIELD_HEIGHT + ROW_GAP
+local GRID_TOP = WELL_TOP + MARGIN
+local BUTTONS_TOP = WELL_TOP + WELL_HEIGHT + Theme.POPUP_BUTTON_GAP
+local HEIGHT = BUTTONS_TOP + BUTTON_HEIGHT + Theme.POPUP_BOTTOM
 
 local SEARCH_DELAY = 0.15
 -- Same corner-notch crop as the list and editor icons.
@@ -89,23 +92,9 @@ IconPicker.FileName = fileName
 
 --[[ Cells ]]
 
--- The drawn two-tone rim of the list icons (ListRow.lua): brass at rest,
--- gold while hovered or selected.
+-- The slot's ring: lit while its icon is the selected one.
 local function updateRim(cell)
-    local selected = cell.path ~= nil and cell.path == IconPicker.selected
-    local color = (cell.hovered or selected) and Theme.colors.gold or Theme.colors.rimBrass
-    cell.rimInner:SetTexture(color[1], color[2], color[3], 1)
-end
-
--- Stacked fills, not line textures, inset by whole screen pixels so both
--- rim lines are exactly 1px at any UI scale (see ListRow.lua's LayoutRim).
-local function layoutRim(cell, pixel)
-    cell.rimInner:ClearAllPoints()
-    cell.rimInner:SetPoint("TOPLEFT", cell, "TOPLEFT", pixel, -pixel)
-    cell.rimInner:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -pixel, pixel)
-    cell.icon:ClearAllPoints()
-    cell.icon:SetPoint("TOPLEFT", cell, "TOPLEFT", 2 * pixel, -2 * pixel)
-    cell.icon:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -2 * pixel, 2 * pixel)
+    cell.ring:SetSelected(cell.path ~= nil and cell.path == IconPicker.selected)
 end
 
 local function showTooltip(cell)
@@ -147,13 +136,14 @@ local function createCell(parent)
     cell:SetScript("OnDoubleClick", Cell_OnDoubleClick)
     cell:SetScript("OnEnter", Cell_OnEnter)
     cell:SetScript("OnLeave", Cell_OnLeave)
-    local dark = Theme.colors.rimDark
-    local rimOuter = cell:CreateTexture(nil, "BACKGROUND")
-    rimOuter:SetAllPoints(cell)
-    rimOuter:SetTexture(dark[1], dark[2], dark[3], 1)
-    cell.rimOuter = rimOuter
-    cell.rimInner = cell:CreateTexture(nil, "BORDER")
     cell.icon = cell:CreateTexture(nil, "ARTWORK")
+    cell.icon:SetPoint("TOPLEFT", cell, "TOPLEFT", Theme.SLOT_RIM, -Theme.SLOT_RIM)
+    cell.icon:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -Theme.SLOT_RIM, Theme.SLOT_RIM)
+    cell.ring = Theme.CreateSlotRing(cell)
+    local glow = cell:CreateTexture(nil, "HIGHLIGHT")
+    glow:SetAllPoints(cell.icon)
+    glow:SetTexture(1, 1, 1, 0.15)
+    glow:SetBlendMode("ADD")
     return cell
 end
 
@@ -198,11 +188,11 @@ local function Search_OnEscapePressed()
 end
 
 local function Search_OnFocusGained()
-    IconPicker.fieldSlice:SetPiece("field-focus")
+    IconPicker.fieldSlice:SetPiece("search-field-focus")
 end
 
 local function Search_OnFocusLost(editBox)
-    IconPicker.fieldSlice:SetPiece("field-normal")
+    IconPicker.fieldSlice:SetPiece("search-field-normal")
     editBox:HighlightText(0, 0)
 end
 
@@ -276,43 +266,38 @@ function IconPicker:Build()
     catcher:SetScript("OnMouseWheel", Catcher_OnMouseWheel)
     self.catcher = catcher
 
-    -- Popup style A, as Dialog:Build: the panel starts at the tab's middle.
-    local body = CreateFrame("Frame", nil, frame)
-    body:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -TAB_HALF)
-    body:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
-    self.body = body
-    self.shadow = Theme.CreateShadow(body)
-    self.panel = Theme.CreatePanel(body, "BACKGROUND")
-    self.background = Theme.CreateBackground(body, "BORDER", 0)
-    self.background:Layout(RIM, RIM, WIDTH - 2 * RIM, HEIGHT - TAB_HALF - 2 * RIM)
+    Theme.CreatePopupLook(self, frame, "Choose icon")
+    -- The grid lies in a well.
+    local well = CreateFrame("Frame", nil, frame)
+    well:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -WELL_TOP)
+    well:SetWidth(WELL_WIDTH)
+    well:SetHeight(WELL_HEIGHT)
+    Theme.CreatePanel(well)
+    self.well = well
 
-    local tab = Theme.CreateSectionTab(frame)
-    tab:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-    tab:SetText("Choose Icon")
-    self.tab = tab
-
-    -- The selected icon, large, in the brass slot.
+    -- The selected icon, large, in the Compiler's icon frame.
     local preview = CreateFrame("Frame", nil, frame)
     preview:SetWidth(PREVIEW_SLOT)
     preview:SetHeight(PREVIEW_SLOT)
-    preview:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -PREVIEW_TOP)
+    preview:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD - 1, -PREVIEW_TOP)
     local previewIcon = preview:CreateTexture(nil, "ARTWORK")
     previewIcon:SetWidth(PREVIEW_ICON)
     previewIcon:SetHeight(PREVIEW_ICON)
     previewIcon:SetPoint("CENTER", preview, "CENTER", 0, 0)
-    local slot = preview:CreateTexture(nil, "OVERLAY")
-    slot:SetAllPoints(preview)
-    Theme.SetPiece(slot, "icon-slot")
+    -- (the frame's art starts a unit inside its box)
+    local slot = Theme.CreateSlice(preview, "OVERLAY")
+    slot:SetHollow(true)
+    slot:SetPiece("icon-slot")
     self.preview, self.previewIcon = preview, previewIcon
 
     local nameLeft = PAD + PREVIEW_SLOT + 10
     local name = preview:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
-    name:SetPoint("TOPLEFT", frame, "TOPLEFT", nameLeft, -(PREVIEW_TOP + 5))
+    name:SetPoint("TOPLEFT", frame, "TOPLEFT", nameLeft, -(PREVIEW_TOP + 9))
     name:SetWidth(WIDTH - nameLeft - PAD)
     name:SetJustifyH("LEFT")
     self.nameText = name
     local count = preview:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
-    count:SetPoint("TOPLEFT", frame, "TOPLEFT", nameLeft, -(PREVIEW_TOP + 23))
+    count:SetPoint("TOPLEFT", frame, "TOPLEFT", nameLeft, -(PREVIEW_TOP + 28))
     count:SetWidth(WIDTH - nameLeft - PAD)
     count:SetJustifyH("LEFT")
     count:SetTextColor(unpack(Theme.colors.dim))
@@ -332,7 +317,7 @@ function IconPicker:Build()
     searchBox:SetScript("OnEditFocusGained", Search_OnFocusGained)
     searchBox:SetScript("OnEditFocusLost", Search_OnFocusLost)
     self.fieldSlice = Theme.CreateSlice(searchBox, "BACKGROUND")
-    self.fieldSlice:SetPiece("field-normal")
+    self.fieldSlice:SetPiece("search-field-normal")
     local placeholder = searchBox:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
     placeholder:SetPoint("LEFT", searchBox, "LEFT", 8, 0)
     placeholder:SetTextColor(unpack(Theme.colors.dim))
@@ -350,12 +335,12 @@ function IconPicker:Build()
         local cell = createCell(frame)
         local column = (slotIndex - 1) % COLUMNS
         local row = math.floor((slotIndex - 1) / COLUMNS)
-        cell:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD + column * PITCH, -(GRID_TOP + row * PITCH))
+        cell:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD + MARGIN + column * PITCH, -(GRID_TOP + row * PITCH))
         self.cells[slotIndex] = cell
     end
 
     local empty = frame:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
-    empty:SetPoint("CENTER", frame, "TOPLEFT", PAD + GRID_WIDTH / 2, -(GRID_TOP + GRID_HEIGHT / 2))
+    empty:SetPoint("CENTER", frame, "TOPLEFT", PAD + WELL_WIDTH / 2, -(WELL_TOP + WELL_HEIGHT / 2))
     empty:SetTextColor(unpack(Theme.colors.dim))
     empty:SetText("No icons match")
     empty:Hide()
@@ -370,8 +355,8 @@ function IconPicker:Build()
     bar:SetValueStep(1)
     bar:SetValue(0)
     bar:Hide()
-    bar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, -(GRID_TOP + BAR))
-    bar:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -PAD, -(GRID_TOP + GRID_HEIGHT - BAR))
+    bar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD - BAR_INSET, -(WELL_TOP + BAR_INSET + BAR_ARROW))
+    bar:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -PAD - BAR_INSET, -(WELL_TOP + WELL_HEIGHT - BAR_INSET - BAR_ARROW))
     local upButton, downButton = Theme.ScrollBarButtons(bar)
     Theme.SkinScrollBar(bar, upButton, downButton)
     if upButton then
@@ -485,6 +470,7 @@ function IconPicker:UpdateBar()
     local top = maxOffset(self)
     local bar = self.scrollbar
     if top > 0 then
+        Theme.SetThumbShare(bar, ROWS / (top + ROWS))
         bar:SetMinMaxValues(0, top)
         bar:SetValue(self.offset)
         bar:Show()
@@ -600,7 +586,7 @@ function IconPicker:Open(currentIcon, onAccept, anchor, macroOnly)
     -- Child levels don't follow a later change of the parent's: set each.
     self.body:SetFrameLevel(level + Dialog.LEVEL_DIALOG + 1)
     local childLevel = level + Dialog.LEVEL_DIALOG + 3
-    self.tab:SetFrameLevel(childLevel)
+    self.well:SetFrameLevel(childLevel - 1)
     self.preview:SetFrameLevel(childLevel)
     self.searchBox:SetFrameLevel(childLevel)
     for _, cell in ipairs(self.cells) do
@@ -626,11 +612,6 @@ function IconPicker:Open(currentIcon, onAccept, anchor, macroOnly)
     end
     frame:Show()
 
-    -- Pixel-exact rims: read now, the UI scale may have changed.
-    local pixel = Theme.PixelSize(frame) or 1
-    for _, cell in ipairs(self.cells) do
-        layoutRim(cell, pixel)
-    end
     self:UpdateBar()
     self:Refresh()
     self:UpdateSelection()

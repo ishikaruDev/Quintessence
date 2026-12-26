@@ -11,8 +11,12 @@ of art:
   * Pieces: widget parts (buttons, fields, tabs, panels, scrollbar...). A
     piece may carry slice margins; a Slice draws it as 1, 3 (horizontal or
     vertical) or 9 textures so it stretches to any size without distorting
-    its caps and corners. Margins and sizes are UI units (one texel each).
-  * Frames: the pipe frame of a fixed-size window, composed offline into
+    its caps and corners. Its run between them is stretched, or carried on by
+    whole copies of it, every other one mirrored or all alike ("mirror",
+    "repeat"). A piece may reach past the box it is drawn for on every side
+    (its shadow, its glow). Margins and sizes are UI units, whatever the
+    art's texels.
+  * Frames: the frame of a fixed-size window, composed offline into
     tiles placed at fixed offsets from the window's top-left corner, plus
     the close-button opening and the title plaque's face.
 -------------------------------------------------------------------------------]]
@@ -25,18 +29,26 @@ local PATH = data.path
 Theme.colors = {
     gold = { 1, 0.82, 0 },
     title = { 1, 0.86, 0.45 },
-    -- A window's title on its plaque: the plaque rim's lit brass, to match
-    -- the window's.
-    windowTitle = { 0.93, 0.75, 0.35 },
-    label = { 1, 0.82, 0 },
-    tabText = { 0.17, 0.10, 0.03 },
+    label = { 0.725, 0.678, 0.588 },
+    -- The headings' gold, and the words on a brown plate.
+    heading = { 0.929, 0.769, 0.482 },
+    ink = { 0.953, 0.933, 0.886 },
+    -- What is chosen or set: a slider's track up to its thumb.
+    accent = { 0.914, 0.714, 0.353 },
+    -- What deletes, in a menu; and what has just been done, in a popup.
+    danger = { 1, 0.416, 0.361 },
+    done = { 0.357, 0.890, 0.420 },
+    -- Letters cut into gold or bone.
+    carved = { 0.114, 0.051, 0.012 },
+    -- A list's category, its rows' count, and the rows of none.
+    category = { 0.796, 0.639, 0.455 },
+    categoryNone = { 0.52, 0.49, 0.43 },
+    count = { 0.725, 0.678, 0.588 },
+    -- The grey note after a heading.
+    faint = { 0.486, 0.482, 0.416 },
     -- The labels' text; its greys are shades of it (Theme.Shade).
-    text = { 0.9725, 0.9686, 0.8275 },
+    text = { 0.914, 0.902, 0.875 },
     caption = { 0.6, 0.8, 1 },
-    -- The list icons' drawn rim: the icon slot's outer dark band and its lit
-    -- brass band, sampled from the "icon-slot" piece.
-    rimDark = { 0.22, 0.11, 0.01 },
-    rimBrass = { 0.55, 0.38, 0.12 },
 }
 
 -- The text color at `amount` (0 to 1) of its brightness, as r, g, b: a
@@ -46,14 +58,22 @@ function Theme.Shade(amount)
     return text[1] * amount, text[2] * amount, text[3] * amount
 end
 
--- Theme.Shade as a |cff color code.
-function Theme.ShadeCode(amount)
-    local r, g, b = Theme.Shade(amount)
-    return string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5),
-        math.floor(b * 255 + 0.5))
+-- { r, g, b } as a |cff color code.
+function Theme.ColorCode(color)
+    local function byte(value)
+        return math.floor(value * 255 + 0.5)
+    end
+    return string.format("|cff%02x%02x%02x", byte(color[1]), byte(color[2]), byte(color[3]))
 end
 
-Theme.colors.dim = { Theme.Shade(0.5) }
+-- Theme.Shade as one.
+function Theme.ShadeCode(amount)
+    return Theme.ColorCode({ Theme.Shade(amount) })
+end
+
+Theme.colors.dim = { 0.592, 0.584, 0.502 }
+Theme.DIM_CODE = "|cff979580" -- the same, as a color code
+Theme.COUNT_CODE = "|cff7c7b6a" -- a category's count
 -- Disabled controls: a plain grey, untinted.
 Theme.colors.disabled = { 0.5, 0.5, 0.5 }
 
@@ -169,6 +189,20 @@ function Theme.SnapToPixel(frame, value)
     return math.floor(value / pixel + 0.5) * pixel
 end
 
+-- A height above the screen's bottom (frame units), at the nearest one where
+-- the client draws a line of one unit on one row of pixels. On a screen of an
+-- odd number of rows, as a game window can have, that is half a pixel up:
+-- at a whole number of pixels every line there falls on two rows.
+function Theme.SnapTop(frame, value)
+    local pixel = Theme.PixelSize(frame)
+    if not pixel then
+        return value
+    end
+    local _, rows = Theme.ScreenPixels()
+    local rest = rows % 2 == 1 and pixel / 2 or 0
+    return Theme.SnapToPixel(frame, value - rest) + rest
+end
+
 -- The text boxes' font (the editors, the fields, the guide's examples),
 -- at a size of its own. They used to be drawn in ChatFontNormal, which
 -- takes the chat window's font size (the chat menu's, or ElvUI's), so they
@@ -216,13 +250,26 @@ end
 -- CreateFontString template.
 Theme.UI_FONTS = {
     -- The push buttons' labels.
-    Button = { size = 12, color = Theme.colors.text, base = "Highlight" },
-    Normal = { size = 12, color = Theme.colors.gold },
+    Button = { size = 12, color = Theme.colors.ink, base = "Highlight" },
+    ButtonDark = { size = 12, color = Theme.colors.carved, base = "Highlight", flat = true },
+    -- What is at rest on a dark plate: a flag that is off, a tab not chosen.
+    ButtonQuiet = { size = 12, color = Theme.colors.label, base = "Highlight" },
+    Normal = { size = 12, color = Theme.colors.label },
     Highlight = { size = 12, color = Theme.colors.text },
     Disable = { size = 12, color = Theme.colors.disabled },
-    NormalSmall = { size = 10, color = Theme.colors.gold },
+    NormalSmall = { size = 10, color = Theme.colors.label },
     HighlightSmall = { size = 10, color = Theme.colors.text },
-    NormalLarge = { size = 16, color = Theme.colors.gold },
+    NormalLarge = { size = 16, color = Theme.colors.label },
+    -- The name of what a page has open, on its header.
+    Header = { size = 17, color = Theme.colors.ink, base = "NormalLarge" },
+    -- A block's heading, the grey note after it, the flyout's small headings.
+    Heading = { size = 15, color = Theme.colors.heading, base = "NormalLarge" },
+    Note = { size = 12, color = Theme.colors.faint, base = "Highlight" },
+    Caption = { size = 12, color = Theme.colors.category, base = "Highlight" },
+    -- The guide: its page's number, and what is written on its sheet.
+    Chapter = { size = 23, color = Theme.colors.carved, base = "NormalLarge", flat = true },
+    Sheet = { size = 12, color = Theme.colors.text, base = "Highlight" },
+    SheetHeading = { size = 15, color = Theme.colors.heading, base = "NormalLarge" },
     -- A name over an icon, outlined to read on any art; fixed: the icon has
     -- no room for the face's step.
     HighlightSmallOutline = { size = 11, color = Theme.colors.text, flags = "OUTLINE", fixed = true },
@@ -276,14 +323,15 @@ function Theme.FontStep()
 end
 
 -- The y offset of a one-line label anchored by its top to the top of a
--- plate `height` units tall: centred on the plate, rounded to whole units,
--- then raised by the lift. Centring an odd-height line on an even-height
+-- plate `height` units tall: centred on the plate (the letters stand a little
+-- high in their line, so it goes a unit lower), rounded to whole units, then
+-- raised by the lift. Centring an odd-height line on an even-height
 -- plate puts its top on half a pixel, where rounding sends it a pixel one
 -- way or the other as the window moves or scrolls; a whole unit holds.
 function Theme.LabelY(text, height)
     local size = text.GetFont and select(2, text:GetFont())
     size = math.floor((size or Theme.TEXT_FONT_SIZE) + 0.5)
-    return Theme.LabelLift() - math.floor((height - size) / 2)
+    return Theme.LabelLift() - math.floor((height - size) / 2) - 1
 end
 
 -- Puts the chosen face on the labels' fonts: at load, and again once the
@@ -302,64 +350,21 @@ function Theme.ApplyUIFonts()
             local face = Theme.UI_FACES[key or Theme.DEFAULT_UI_FACE]
             font:SetFont(addon.ThemeData.path .. face.file, spec.size + (spec.fixed and 0 or step), spec.flags or "")
             font:SetTextColor(unpack(spec.color))
-            font:SetShadowOffset(1, -1)
+            font:SetShadowOffset(spec.flat and 0 or 1, spec.flat and 0 or -1)
             font:SetShadowColor(0, 0, 0, 1)
         else
             font:SetFontObject(game)
             if spec.base then
                 font:SetTextColor(unpack(spec.color))
             end
+            if spec.flat then
+                font:SetShadowOffset(0, 0)
+            end
         end
     end
 end
 
 Theme.ApplyUIFonts()
-
--- Title font: Morpheus ships with the 3.3.5a client.
-Theme.TITLE_FONT = "Fonts\\MORPHEUS.TTF"
-Theme.TITLE_FONT_SIZE = 18
-Theme.TITLE_FONT_SIZES = { main = 25, bank = 22, guide = 15 }
-Theme.TITLE_PAD = 8   -- units kept clear at each end of the plaque's face
-Theme.TITLE_SHRINK = 3   -- points a title may lose before it is cut short
--- Units each window's title sits above its plaque face's middle. One value
--- for all used to be shared: raised for the main window (its title looked
--- too low), it left the export / import window's too high, so each frame
--- has its own. (That window now has the popup look, POPUP_FRAMES: its
--- title is on its tab.)
-Theme.TITLE_LIFT = { main = 2, bank = 1, guide = 2 }
--- The title's colour where it is not Theme.colors.windowTitle (light on a dark
--- face): on Quintessence Macros' brass plate, dark like the guide's, with no
--- shadow.
-Theme.TITLE_DARK = { bank = true }
-
--- Shows the first of texts that fits width on fontString; if none does, the
--- last one cut short (whole UTF-8 characters) with "...". Without a way to
--- measure, shows the first.
-function Theme.FitText(fontString, width, texts)
-    local measure = fontString.GetStringWidth
-    local function fits(text)
-        fontString:SetText(text)
-        return not measure or (measure(fontString) or 0) <= width
-    end
-    for _, text in ipairs(texts) do
-        if fits(text) then
-            return text
-        end
-    end
-    local last = texts[#texts] or ""
-    local chars = {}
-    for char in last:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
-        chars[#chars + 1] = char
-    end
-    for n = #chars - 1, 0, -1 do
-        local text = table.concat(chars, "", 1, n):gsub("%s+$", "") .. "..."
-        if fits(text) or n == 0 then
-            return text
-        end
-    end
-    fontString:SetText(last)
-    return last
-end
 
 function Theme.Piece(name)
     local piece = data.pieces[name]
@@ -369,9 +374,11 @@ function Theme.Piece(name)
     return piece
 end
 
+-- The box a piece is drawn for, without what reaches past it.
 function Theme.PieceSize(name)
     local piece = Theme.Piece(name)
-    return piece[6], piece[7]
+    local out = 2 * (piece[12] or 0)
+    return piece[6] - out, piece[7] - out
 end
 
 -- Puts a whole piece on a texture.
@@ -379,6 +386,34 @@ function Theme.SetPiece(texture, name)
     local piece = Theme.Piece(name)
     texture:SetTexture(PATH .. piece[1])
     texture:SetTexCoord(piece[2], piece[3], piece[4], piece[5])
+end
+
+-- Puts a whole piece on a texture at its own size, its box `x`, `y` from
+-- `point` of `frame` by the box's same point (default: the middle).
+function Theme.PlacePiece(texture, name, frame, point, x, y)
+    local piece = Theme.Piece(name)
+    local out = piece[12] or 0
+    point, x, y = point or "CENTER", x or 0, y or 0
+    Theme.SetPiece(texture, name)
+    texture:SetWidth(piece[6])
+    texture:SetHeight(piece[7])
+    texture:ClearAllPoints()
+    if point:find("LEFT") then x = x - out elseif point:find("RIGHT") then x = x + out end
+    if point:find("TOP") then y = y + out elseif point:find("BOTTOM") then y = y - out end
+    texture:SetPoint(point, frame, point, x, y)
+end
+
+-- Runs fn(width, height) when `frame` gets its size and whenever that
+-- changes, through a frame of its own, so the frame's scripts stay free.
+function Theme.WatchSize(frame, fn)
+    local watcher = CreateFrame("Frame", nil, frame)
+    watcher:SetAllPoints(frame)
+    local function report()
+        fn(frame:GetWidth() or 0, frame:GetHeight() or 0)
+    end
+    watcher:SetScript("OnSizeChanged", report)
+    watcher:SetScript("OnShow", report)
+    return watcher
 end
 
 -- Sets one of a Button's state textures to a whole piece. `kind` is
@@ -397,8 +432,14 @@ function Theme.SetButtonPiece(button, kind, name)
     end
     if texture and texture.SetTexCoord then
         texture:SetTexCoord(piece[2], piece[3], piece[4], piece[5])
+        local out = piece[12] or 0
         texture:ClearAllPoints()
-        texture:SetAllPoints(button)
+        if out > 0 then
+            texture:SetPoint("TOPLEFT", button, "TOPLEFT", -out, out)
+            texture:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", out, -out)
+        else
+            texture:SetAllPoints(button)
+        end
     end
     return texture
 end
@@ -453,8 +494,9 @@ end
 
 -- A rail button's art from one piece (the Compiler's rail, the bank
 -- editor's icons): the piece; hovered, itself added over at half strength;
--- pressed, darker; disabled, grey. Pair with Theme.HideHoverWhileHeld.
-local RAIL_GREY = 0.55
+-- pressed, darker; disabled, grey and faint. Pair with Theme.HideHoverWhileHeld.
+local RAIL_GREY = 0.8
+local RAIL_DISABLED_ALPHA = 0.38 -- as a button out of use
 function Theme.SetRailPiece(button, piece)
     Theme.SetButtonPiece(button, "Normal", piece)
     local glow = Theme.SetButtonPiece(button, "Highlight", piece)
@@ -475,6 +517,7 @@ function Theme.SetRailPiece(button, piece)
         if disabled.SetVertexColor then
             disabled:SetVertexColor(RAIL_GREY, RAIL_GREY, RAIL_GREY)
         end
+        disabled:SetAlpha(RAIL_DISABLED_ALPHA)
     end
 end
 
@@ -531,52 +574,88 @@ local function lerp(a, b, fraction)
     return a + (b - a) * fraction
 end
 
+-- The cells along one axis: { from, to, texel start, texel end, fixed } with
+-- each edge { side, offset } from the frame's own two sides. t0 and t1 are
+-- the piece's texture coordinates, `size` its length, `first` and `last` its
+-- ends, `before` and `after` what it reaches past the frame, `length` the
+-- frame's, which only a carried run needs.
+local MAX_COPIES = 25
+local function cells(near, far, t0, t1, size, first, last, before, after, scale, run, length)
+    if first == 0 and last == 0 then
+        return { { { near, -before }, { far, after }, t0, t1 } }
+    end
+    local a, b = lerp(t0, t1, first / size), lerp(t0, t1, 1 - last / size)
+    local start, stop = first * scale - before, after - last * scale
+    local result = { { { near, -before }, { near, start }, t0, a, true } }
+    local copies = 1
+    if run == "repeat" and length then
+        -- at its own size, however short the frame: the last copy is cut where the far end begins
+        local step, room = (size - first - last) * scale, length + stop - start
+        copies = math.max(1, math.min(MAX_COPIES, math.ceil(room / step)))
+        for copy = 1, copies do
+            local from = { near, start + (copy - 1) * step }
+            if copy < copies then
+                table.insert(result, { from, { near, start + copy * step }, a, b })
+            else
+                local part = math.max(0, math.min(1, room / step - (copy - 1)))
+                table.insert(result, { from, { far, stop }, a, lerp(a, b, part) })
+            end
+        end
+        table.insert(result, { { far, stop }, { far, after }, b, t1, true })
+        return result
+    end
+    if run and length then
+        copies = (length + stop - start) / ((size - first - last) * scale)
+        -- an odd number, so both of the run's ends meet the cap they were painted beside
+        copies = 2 * math.floor(copies / 2) + 1
+        copies = math.max(1, math.min(MAX_COPIES, copies))
+    end
+    local step = copies > 1 and (length + stop - start) / copies
+    for copy = 1, copies do
+        local from = copy == 1 and { near, start } or { near, start + (copy - 1) * step }
+        local to = copy == copies and { far, stop } or { near, start + copy * step }
+        local turned = run == "mirror" and copy % 2 == 0
+        table.insert(result, { from, to, turned and b or a, turned and a or b })
+    end
+    table.insert(result, { { far, stop }, { far, after }, b, t1, true })
+    return result
+end
+
 function Slice:Layout()
-    local piece = self.piece
-    local file, l, r, t, b, w, h, sl, sr, st, sb = unpack(piece)
+    local file, l, r, t, b, w, h, sl, sr, st, sb, out, run = unpack(self.piece)
     local frame = self.frame
     local ol, orr, ot, ob = unpack(self.outset)
     local path = PATH .. file
-    -- Column and row boundaries in texture space, and the cap sizes in units.
-    local us = { l, lerp(l, r, sl / w), lerp(l, r, 1 - sr / w), r }
-    local vs = { t, lerp(t, b, st / h), lerp(t, b, 1 - sb / h), b }
     local scale = self.scale
-    sl, sr, st, sb = sl * scale, sr * scale, st * scale, sb * scale
-    local columns = (sl > 0 or sr > 0) and 3 or 1
-    local rows = (st > 0 or sb > 0) and 3 or 1
-    if columns == 1 then
-        us = { l, l, r, r }
+    out = (out or 0) * scale
+    local width, height
+    if run then
+        width, height = frame:GetWidth() or 0, frame:GetHeight() or 0
+        self.width, self.height = width, height
+        if not self.watcher then
+            self.watcher = Theme.WatchSize(frame, function(newWidth, newHeight)
+                if self.piece[13] and (newWidth ~= self.width or newHeight ~= self.height) then
+                    self:Layout()
+                end
+            end)
+        end
     end
-    if rows == 1 then
-        vs = { t, t, b, b }
-    end
-    -- Cell edges relative to the frame: { anchor, offset } per edge. WoW y
-    -- grows upward, so "down from the top" is a negative offset.
-    local columnEdges = {
-        { { "LEFT", -ol }, { "LEFT", sl - ol } },
-        { { "LEFT", columns == 3 and (sl - ol) or -ol }, { "RIGHT", columns == 3 and (orr - sr) or orr } },
-        { { "RIGHT", orr - sr }, { "RIGHT", orr } },
-    }
-    local rowEdges = {
-        { { "TOP", ot }, { "TOP", ot - st } },
-        { { "TOP", rows == 3 and (ot - st) or ot }, { "BOTTOM", rows == 3 and (sb - ob) or -ob } },
-        { { "BOTTOM", sb - ob }, { "BOTTOM", -ob } },
-    }
+    -- Down from the top is a negative offset: rows are laid as columns are,
+    -- and turned over when they are anchored.
+    local columns = cells("LEFT", "RIGHT", l, r, w, sl, sr, ol + out, orr + out, scale, run, width)
+    local rows = cells("TOP", "BOTTOM", t, b, h, st, sb, ot + out, ob + out, scale, run, height)
+    local hollow = self.hollow and #columns > 1 and #rows > 1
     local used = 0
-    for row = 1, 3 do
-        for column = 1, 3 do
-            local active = (columns == 3 or column == 2) and (rows == 3 or row == 2)
-                and not (self.hollow and columns == 3 and rows == 3 and row == 2 and column == 2)
-            if active then
+    for _, row in ipairs(rows) do
+        for _, column in ipairs(columns) do
+            if not hollow or row[5] or column[5] then
                 used = used + 1
                 local texture = self:Texture(used)
                 texture:SetTexture(path)
-                texture:SetTexCoord(us[column], us[column + 1], vs[row], vs[row + 1])
+                texture:SetTexCoord(column[3], column[4], row[3], row[4])
                 texture:ClearAllPoints()
-                local leftEdge, rightEdge = columnEdges[column][1], columnEdges[column][2]
-                local topEdge, bottomEdge = rowEdges[row][1], rowEdges[row][2]
-                texture:SetPoint("TOPLEFT", frame, topEdge[1] .. leftEdge[1], leftEdge[2], topEdge[2])
-                texture:SetPoint("BOTTOMRIGHT", frame, bottomEdge[1] .. rightEdge[1], rightEdge[2], bottomEdge[2])
+                texture:SetPoint("TOPLEFT", frame, row[1][1] .. column[1][1], column[1][2], -row[1][2])
+                texture:SetPoint("BOTTOMRIGHT", frame, row[2][1] .. column[2][1], column[2][2], -row[2][2])
                 if self.color then
                     texture:SetVertexColor(unpack(self.color))
                 end
@@ -625,102 +704,237 @@ function Slice:Hide()
     end
 end
 
---[[ Panels and section tabs ]]
+--[[ Panels and headings ]]
 
--- The dark 9-slice box behind every block (list, source, preview, the
--- Button / Forms / State sections, the export text).
+local Panel = {}
+Panel.__index = Panel
+
+-- The box behind every block (list, source, preview, the sections, the
+-- export text): sunk into the page, as big as `frame`.
 function Theme.CreatePanel(frame, layer)
-    local slice = Theme.CreateSlice(frame, layer or "BACKGROUND")
-    slice:SetPiece("panel")
-    return slice
+    local panel = setmetatable({ frame = frame, shown = true }, Panel)
+    panel.rim = Theme.CreateSlice(frame, layer or "BACKGROUND")
+    panel.rim:SetPiece("panel-rim")
+    return panel
 end
 
-Theme.SECTION_TAB_HEIGHT = 18
-local SECTION_TAB_PADDING_LEFT = 8
-local SECTION_TAB_PADDING_RIGHT = 16 -- room for the arrow point
-Theme.SECTION_TAB_PADDING = SECTION_TAB_PADDING_LEFT + SECTION_TAB_PADDING_RIGHT
+function Panel:SetAlpha(alpha)
+    self.rim:SetVertexColor(1, 1, 1, alpha)
+end
 
--- A gold label tab ("TEMPLATE SOURCE"). Returns a frame with :SetText(text)
--- that sizes itself to the text, and again on every show: text measured
--- before the tab joined a window at another scale has another width.
-function Theme.CreateSectionTab(parent)
-    local tab = CreateFrame("Frame", nil, parent)
-    tab:SetHeight(Theme.SECTION_TAB_HEIGHT)
-    tab.slice = Theme.CreateSlice(tab, "BACKGROUND")
-    tab.slice:SetPiece("section-tab")
-    local text = tab:CreateFontString(nil, "OVERLAY", "QuintessenceFontNormalSmall")
-    text:SetPoint("TOPLEFT", tab, "TOPLEFT", SECTION_TAB_PADDING_LEFT, Theme.LabelY(text, Theme.SECTION_TAB_HEIGHT))
+function Panel:Show()
+    self.shown = true
+    self.rim:Show()
+end
+
+function Panel:Hide()
+    self.shown = false
+    self.rim:Hide()
+end
+
+Theme.HEADING_HEIGHT = 22
+Theme.HEADING_RISE = 24 -- a heading starts this far above the box it names
+local HEADING_NOTE_GAP = 8
+local HEADING_RULE_GAP = 10
+
+-- A block's heading: gold words on the page, and a grey note after them.
+-- Returns a frame with :SetText(text, note), as wide as its words, measured
+-- again on every show: text measured before the heading joined a window at
+-- another scale has another width. `ruled`: a quiet line runs on from the
+-- words to the frame's right edge, which its owner places. `small`: the
+-- flyout's, in small capitals.
+function Theme.CreateHeading(parent, ruled, small)
+    local heading = CreateFrame("Frame", nil, parent)
+    local height = small and 18 or Theme.HEADING_HEIGHT
+    heading:SetHeight(height)
+    local text = heading:CreateFontString(nil, "OVERLAY", small and "QuintessenceFontCaption" or "QuintessenceFontHeading")
+    text:SetPoint("TOPLEFT", heading, "TOPLEFT", 0, Theme.LabelY(text, height))
     text:SetJustifyH("LEFT")
-    text:SetTextColor(unpack(Theme.colors.tabText))
-    if text.SetShadowOffset then
-        text:SetShadowOffset(0, 0)
+    heading.text = text
+    local note = heading:CreateFontString(nil, "OVERLAY", "QuintessenceFontNote")
+    heading.note = note
+    if ruled then
+        heading.rule = Theme.CreateRule(heading)
     end
-    tab.text = text
-    function tab:SetText(value)
-        value = value and string.upper(value) or ""
-        self.label = value
-        self.text:SetText(value)
+    -- A heading whose page is not the one in use: pale words.
+    function heading:SetDull(dull)
+        self.dull = dull
+        self.text:SetTextColor(unpack(dull and Theme.colors.label or Theme.colors.heading))
+    end
+    function heading:SetText(value, noteText)
+        self.label, self.noteLabel = value or "", noteText or ""
+        self.text:SetText(small and string.upper(self.label) or self.label)
+        self.note:SetText(self.noteLabel)
         local width = math.ceil(self.text:GetStringWidth() or 0)
-        self:SetWidth(width + SECTION_TAB_PADDING_LEFT + SECTION_TAB_PADDING_RIGHT)
+        if self.noteLabel ~= "" then
+            self.note:ClearAllPoints()
+            self.note:SetPoint("TOPLEFT", self, "TOPLEFT", width + HEADING_NOTE_GAP, Theme.LabelY(self.note, height))
+            width = width + HEADING_NOTE_GAP + math.ceil(self.note:GetStringWidth() or 0)
+        end
+        if self.rule then
+            self.rule:ClearAllPoints()
+            self.rule:SetPoint("LEFT", self, "LEFT", width + HEADING_RULE_GAP, 0)
+            self.rule:SetPoint("RIGHT", self, "RIGHT", 0, 0)
+        else
+            self:SetWidth(width)
+        end
     end
-    function tab:GetText()
+    function heading:GetText()
         return self.label
     end
-    tab:HookScript("OnShow", function(self)
-        self:SetText(self.label)
+    heading:HookScript("OnShow", function(self)
+        self:SetText(self.label, self.noteLabel)
     end)
-    return tab
+    return heading
+end
+
+-- A slider's thumb from a piece, at the piece's size: the file through
+-- SetThumbTexture, the coordinates on the texture it makes. Returns that
+-- texture. Called again, swaps the piece (a hover look).
+function Theme.SetThumbPiece(slider, name)
+    local piece = Theme.Piece(name)
+    slider:SetThumbTexture(PATH .. piece[1])
+    local thumb = slider.GetThumbTexture and slider:GetThumbTexture()
+    if thumb and thumb.SetTexCoord then
+        thumb:SetTexCoord(piece[2], piece[3], piece[4], piece[5])
+        thumb:SetWidth(piece[6])
+        thumb:SetHeight(piece[7])
+    end
+    return thumb
 end
 
 --[[ Scrollbars ]]
 
 -- Re-arts a UIPanelScrollBarTemplate slider (track, thumb, arrows). The
 -- slider must be ours (created by a WMC widget), never a pooled one.
-Theme.SCROLLBAR_WIDTH = 16
+-- The slider's own thumb is one stretched texture, so it stays invisible and
+-- carries a frame with the drawn one, whose length shows how much of the
+-- content is in view (Theme.SetThumbShare).
+Theme.SCROLLBAR_WIDTH = 17
+Theme.SCROLL_ARROW_HEIGHT = 15
+local THUMB_MIN, THUMB_DEFAULT = 34, 66
+
+local function layoutThumb(slider)
+    local track = slider:GetHeight() or 0
+    local length = THUMB_DEFAULT
+    if slider.wmcShare then
+        length = math.floor(track * math.min(1, slider.wmcShare) + 0.5)
+    end
+    length = math.max(THUMB_MIN, length)
+    if track > 0 then
+        length = math.min(length, track)
+    end
+    slider.wmcThumb:SetHeight(length)
+    slider.wmcGrip:SetHeight(length)
+    -- The client places a thumb only when the value changes: one that grew
+    -- or whose track shrank would reach past the track. The value goes away
+    -- and back, unheard.
+    if slider.wmcLength == length and slider.wmcTrackHeight == track then
+        return
+    end
+    slider.wmcLength, slider.wmcTrackHeight = length, track
+    local low, high = slider:GetMinMaxValues()
+    local value = slider:GetValue()
+    if low and high and high > low and value then
+        local handler = slider:GetScript("OnValueChanged")
+        slider:SetScript("OnValueChanged", nil)
+        slider:SetValue(value > low and low or high)
+        slider:SetValue(value)
+        slider:SetScript("OnValueChanged", handler)
+    end
+end
+
+-- share: the part of the content in view, 0 to 1.
+function Theme.SetThumbShare(slider, share)
+    slider.wmcShare = share
+    if slider.wmcThumb then
+        layoutThumb(slider)
+    end
+end
+
+-- The drawn thumb follows the cursor from wherever it is taken hold of: a
+-- slider of its own moves its thumb's middle to the cursor, so a long thumb
+-- held by its upper half at the top would not move.
+local function Grip_OnUpdate(grip)
+    local slider = grip.slider
+    local low, high = slider:GetMinMaxValues()
+    local travel = (slider:GetHeight() or 0) - (grip:GetHeight() or 0)
+    if travel <= 0 or not high or high <= low then
+        return
+    end
+    local _, y = GetCursorPosition()
+    local moved = (grip.dragY - y) / slider:GetEffectiveScale()
+    slider:SetValue(math.max(low, math.min(high, grip.dragValue + moved / travel * (high - low))))
+end
+
+local function Grip_Look(grip)
+    grip.slice:SetPiece((grip.hovered or grip.dragY) and "scroll-thumb-hover" or "scroll-thumb")
+end
+
+local function Grip_Release(grip)
+    grip.dragY, grip.dragValue = nil, nil
+    grip:SetScript("OnUpdate", nil)
+    Grip_Look(grip)
+end
+
+local function Grip_OnMouseDown(grip, button)
+    if button ~= "LeftButton" then
+        return
+    end
+    local _, y = GetCursorPosition()
+    grip.dragY, grip.dragValue = y, grip.slider:GetValue()
+    grip:SetScript("OnUpdate", Grip_OnUpdate)
+    Grip_Look(grip)
+end
+
 function Theme.SkinScrollBar(slider, upButton, downButton)
     if not slider then
         return
     end
+    local arrow = Theme.SCROLL_ARROW_HEIGHT
     slider:SetWidth(Theme.SCROLLBAR_WIDTH)
     if not slider.wmcTrack then
-        local track = Theme.CreateSlice(slider, "BACKGROUND")
+        -- One well for the track and the arrows at its ends.
+        local track = Theme.CreateSlice(slider, "BORDER")
+        track:SetOutset(0, 0, arrow, arrow)
         track:SetPiece("scroll-track")
         slider.wmcTrack = track
-    end
-    local thumbPiece = Theme.Piece("scroll-thumb")
-    if slider.SetThumbTexture then
-        slider:SetThumbTexture(PATH .. thumbPiece[1])
-        local thumb = slider.GetThumbTexture and slider:GetThumbTexture()
-        if thumb and thumb.SetTexCoord then
-            thumb:SetTexCoord(thumbPiece[2], thumbPiece[3], thumbPiece[4], thumbPiece[5])
-            thumb:SetWidth(thumbPiece[6])
-            thumb:SetHeight(thumbPiece[7])
-            slider.wmcThumb = thumb
+        slider:SetThumbTexture(PATH .. Theme.Piece("scroll-thumb")[1])
+        local thumb = slider:GetThumbTexture()
+        thumb:SetWidth(Theme.SCROLLBAR_WIDTH)
+        thumb:SetAlpha(0)
+        slider.wmcThumb = thumb
+        local grip = CreateFrame("Frame", nil, slider)
+        grip:SetWidth(Theme.SCROLLBAR_WIDTH)
+        grip:SetPoint("CENTER", thumb, "CENTER", 0, 0)
+        grip.slice = Theme.CreateSlice(grip, "ARTWORK")
+        local ridges = grip:CreateTexture(nil, "OVERLAY")
+        Theme.PlacePiece(ridges, "scroll-grip", grip)
+        slider.wmcGrip = grip
+        local setLevel = slider.SetFrameLevel
+        function slider:SetFrameLevel(level)
+            setLevel(self, level)
+            grip:SetFrameLevel(level + 1)
         end
-    end
-    if not slider.wmcHooked and slider.HookScript then
-        slider.wmcHooked = true
-        slider:HookScript("OnEnter", function(self)
-            if self.wmcThumb then
-                local piece = Theme.Piece("scroll-thumb-hover")
-                self.wmcThumb:SetTexCoord(piece[2], piece[3], piece[4], piece[5])
-            end
-        end)
-        slider:HookScript("OnLeave", function(self)
-            if self.wmcThumb then
-                local piece = Theme.Piece("scroll-thumb")
-                self.wmcThumb:SetTexCoord(piece[2], piece[3], piece[4], piece[5])
-            end
-        end)
-        if slider.EnableMouse then
-            slider:EnableMouse(true)
+        layoutThumb(slider)
+        grip.slice:SetPiece("scroll-thumb")
+        Theme.WatchSize(slider, function() layoutThumb(slider) end)
+        grip.slider = slider
+        grip:EnableMouse(true)
+        grip:SetScript("OnMouseDown", Grip_OnMouseDown)
+        grip:SetScript("OnMouseUp", Grip_Release)
+        grip:SetScript("OnHide", Grip_Release)
+        for _, frame in ipairs({ slider, grip }) do
+            frame:HookScript("OnEnter", function() grip.hovered = true Grip_Look(grip) end)
+            frame:HookScript("OnLeave", function() grip.hovered = nil Grip_Look(grip) end)
         end
+        slider:EnableMouse(true)
     end
     for _, entry in ipairs({ { upButton, "scroll-up" }, { downButton, "scroll-down" } }) do
         local button, prefix = entry[1], entry[2]
         if button then
             button:SetWidth(Theme.SCROLLBAR_WIDTH)
-            button:SetHeight(Theme.SCROLLBAR_WIDTH)
+            button:SetHeight(arrow)
             Theme.SetButtonPiece(button, "Normal", prefix .. "-normal")
             Theme.SetButtonPiece(button, "Pushed", prefix .. "-pressed")
             Theme.SetButtonPiece(button, "Disabled", prefix .. "-disabled")
@@ -749,177 +963,66 @@ end
 
 --[[ Window frames ]]
 
--- Windows in the popup look instead of a frame (popup style A, as the
--- dialogs and the icon picker: the thin panel, the gold label tab with the
--- title, which is also the drag handle, and a shadow; no X, a Close button
--- at the bottom instead): their size and content insets. The export /
--- import window's content is as big as in the pipe frame it had (500 x 348).
-Theme.POPUP_FRAMES = {
-    text = { width = 528, height = 388, insets = { left = 14, right = 14, top = 26, bottom = 14 } },
-}
-Theme.POPUP_RIM = 5                     -- the panel art's rim
-Theme.POPUP_TAB_MARGIN = 40             -- kept clear right of the title tab
-
 -- Content insets inside each window frame (units from the window's edge):
--- clear of the pipes. The main window's editor column starts lower, under
--- the hanging title plaque (Theme.EditorTop). Its right one keeps the
--- editor's scrollbar 4 units clear of the column's lower half (its left
--- side is at 931).
+-- the main window's page, right of the tabs and under the title band.
 Theme.CONTENT_INSETS = {
-    main = { left = 30, right = 33, top = 32, bottom = 28 },
-    -- Quintessence Macros: its own frame, the band's inner edges at 15 and
-    -- 930: 20 from the content on each side, as its two columns are from
-    -- each other (19)
-    bank = { left = 35, right = 35, top = 32, bottom = 28 },
+    main = { left = 75, right = 5, top = 51, bottom = 5 },
 }
-
--- How far each corner's art reaches into the content area, in units from
--- the content area's matching edge, measured over the content's outermost
--- 24 units (a scrollbar's column). The bottom-right gear housing overlaps
--- the editor's scrollbar column; bars there end this far above the bottom.
--- Art-dependent: re-measure after changing the corners (frame preview
--- alpha > 32 over those columns). bottomLeft is the valve wheel on the left
--- pipe, which pokes 2 units into the content's left edge.
-Theme.CORNER_CLEAR = {
-    main = { topLeft = 9, topRight = 10, bottomLeft = 47, bottomRight = 11 },
-    -- (its corner plates stay clear of the content: measured)
-    bank = { topLeft = 0, topRight = 0, bottomLeft = 0, bottomRight = 0 },
-}
--- Extra space between a scrollbar's end and the corner art.
-Theme.CORNER_GAP = 2
-
--- Units a scrollbar ending at the content area's bottom-right corner must
--- stop short of it.
-function Theme.BarBottomClearance(style)
-    local clear = Theme.CORNER_CLEAR[style]
-    local amount = clear and clear.bottomRight or 0
-    return amount > 0 and (amount + Theme.CORNER_GAP) or 0
-end
 
 function Theme.FrameData(style)
     return data.frames[style]
 end
 
--- Units the frame art rises above the window's top edge (the title plaque
--- and its crest), which the window's screen clamp has to include.
+-- Units the frame art rises above the window's top edge, which the window's
+-- screen clamp has to include.
 function Theme.ArtAbove(style)
-    local frameData = data.frames[style]
-    local top = frameData.plaque[2]
-    for _, tile in ipairs(frameData.crest or {}) do
-        top = math.min(top, tile[7])
-    end
-    -- a column as the right edge: its cap (its smoke may leave the screen)
-    return math.max(0, -top, frameData.above or 0)
-end
-
--- Units from the sidebar's top (UI.lua) to the editor column: its heading's
--- plate (32 tall in a 34 tall row, its art 1 unit in) lines up with the
--- sidebar's first field (the class dropdown, under its 18 unit label, its
--- art 1 unit in). The title plaque's lowest art (its tube caps) ends just
--- above it.
-Theme.EDITOR_TOP = 17
-function Theme.EditorTop(style)
-    return Theme.EDITOR_TOP
+    return math.max(0, -data.frames[style].plaque[2])
 end
 
 -- Builds the static art of a window frame: a non-interactive layer over the
--- window (level + 20, above its content and above the close button, so the
--- housing's rim overlaps the button's edge). A style may add side art over
--- the frame tiles (level + 21) with the close-button housing redrawn over
--- that (level + 22), so the art runs on behind the housing. Each sits on its
--- own frame: draw sublevels within one frame did not reliably keep the side
--- art above the tiles in the client (the window's pipe sometimes covered the
--- side art's gear until a reload); frame levels always order. Returns the
--- art frame.
-Theme.FRAME_ART_LEVELS = 3 -- levels above the art frame's own that its layers use
+-- window, under its content and its close button. Its shade, over them all, is
+-- a modal veil's darkening (Theme.DimFrame). Returns the art frame.
+Theme.FRAME_ART_LEVEL = 1 -- over the window; its content is one above
+Theme.FRAME_SHADE_LEVEL = 23
 function Theme.BuildFrameArt(frame, style)
-    local frameData = data.frames[style]
     local art = CreateFrame("Frame", nil, frame)
     art:SetAllPoints(frame)
-    art:SetFrameLevel(frame:GetFrameLevel() + 20)
-    local function place(tiles, offset, drawLayer)
-        local textures = {}
-        local layer = art
-        if tiles and offset > 0 then
-            layer = CreateFrame("Frame", nil, art)
-            layer:SetAllPoints(art)
-            layer:SetFrameLevel(art:GetFrameLevel() + offset)
-        end
-        for index, tile in ipairs(tiles or {}) do
-            local file, l, r, t, b, x, y, w, h = unpack(tile)
-            local texture = layer:CreateTexture(nil, drawLayer or "ARTWORK")
-            texture:SetTexture(PATH .. file)
-            texture:SetTexCoord(l, r, t, b)
-            texture:SetWidth(w)
-            texture:SetHeight(h)
-            texture:SetPoint("TOPLEFT", frame, "TOPLEFT", x, -y)
-            textures[index] = texture
-        end
-        return textures
-    end
-    art.tiles = place(frameData.tiles, 0)
-    art.side = place(frameData.side, 1)
-    -- An ornament on the title plate (none at the moment), drawn over the
-    -- frame tiles like the side art.
-    art.crest = place(frameData.crest, 1)
-    art.housing = place(frameData.housing, 2)
-    -- The modal veil's darkening (Theme.DimFrame): the art is tinted, and
-    -- this shade, under the art, darkens the inside. Its edges run along
-    -- the pipes' centrelines (and up to the close-button opening's top), so
-    -- it never shows outside the frame's outline.
-    local inset = frameData.inset
-    local hx0, hy0, hx1, hy1 = unpack(frameData.hole)
-    -- With a column as the right edge (frameData.inside) the inside ends
-    -- behind the column's spine, and its socket's opening rises well above
-    -- the top pipe: the shade stays on the pipe's centreline there.
-    local right = frameData.inside or (frameData.width - inset)
-    local top = frameData.inside and inset or math.min(inset, math.floor(hy0))
-    local function addShade(x0, y0, x1, y1)
-        local shade = art:CreateTexture(nil, "BACKGROUND")
-        shade:SetTexture(0, 0, 0, 1)
-        shade:SetVertexColor(0, 0, 0, Theme.VEIL_ALPHA)
-        shade:SetPoint("TOPLEFT", frame, "TOPLEFT", x0, -y0)
-        shade:SetPoint("BOTTOMRIGHT", frame, "TOPLEFT", x1, -y1)
-        shade:Hide()
-        table.insert(art.shades, shade)
-    end
-    art.shades = {}
-    addShade(inset, top, right, frameData.height - inset)
-    -- The close-button opening reaches past the shade (the right pipe's
-    -- centreline; a column's socket also above the top pipe's): the rest
-    -- of it gets shades of its own, never overlapping the first (the
-    -- button sits under the art, seen only through the opening).
-    if math.floor(hy0) < top then
-        addShade(math.floor(hx0), math.floor(hy0), math.ceil(hx1) + 1, top)
-    end
-    if hx1 > right then
-        addShade(right, math.max(top, math.floor(hy0)), math.ceil(hx1) + 1, math.ceil(hy1))
+    art:SetFrameLevel(frame:GetFrameLevel() + Theme.FRAME_ART_LEVEL)
+    art.frameTiles = {}
+    for index, tile in ipairs(data.frames[style].tiles) do
+        local file, l, r, t, b, x, y, w, h = unpack(tile)
+        local texture = art:CreateTexture(nil, "ARTWORK")
+        texture:SetTexture(PATH .. file)
+        texture:SetTexCoord(l, r, t, b)
+        texture:SetWidth(w)
+        texture:SetHeight(h)
+        texture:SetPoint("TOPLEFT", frame, "TOPLEFT", x, -y)
+        art.frameTiles[index] = texture
     end
     frame.wmcArts = frame.wmcArts or {}
     table.insert(frame.wmcArts, art)
+    local dim = CreateFrame("Frame", nil, art)
+    dim:SetAllPoints(frame)
+    dim:SetFrameLevel(frame:GetFrameLevel() + Theme.FRAME_SHADE_LEVEL)
+    local shade = dim:CreateTexture(nil, "OVERLAY")
+    shade:SetAllPoints(frame)
+    shade:SetTexture(0, 0, 0, 1)
+    shade:SetVertexColor(0, 0, 0, Theme.VEIL_ALPHA)
+    shade:Hide()
+    art.shades = { shade }
     return art
 end
 
--- Darkens a themed window (its frame art, the inside, and the frames listed
--- in frame.wmcDimFrames, such as the title) while a modal popup's veil is
--- over it, following the frame's outline instead of its rectangle. Calls
--- nest: the window stays dark until every `true` has had its `false`.
+-- Darkens a themed window (its frame art's shade) while a modal popup's veil
+-- is over it. Calls nest: the window stays dark until every `true` has had
+-- its `false`.
 function Theme.DimFrame(frame, dimmed)
     frame.wmcDimCount = math.max(0, (frame.wmcDimCount or 0) + (dimmed and 1 or -1))
     local on = frame.wmcDimCount > 0
-    local tint = on and 1 - Theme.VEIL_ALPHA or 1
     for _, art in ipairs(frame.wmcArts or {}) do
         for _, shade in ipairs(art.shades) do
             if on then shade:Show() else shade:Hide() end
         end
-        for _, list in ipairs({ art.tiles, art.side, art.crest, art.housing }) do
-            for _, texture in ipairs(list) do
-                texture:SetVertexColor(tint, tint, tint)
-            end
-        end
-    end
-    for _, extra in ipairs(frame.wmcDimFrames or {}) do
-        extra:SetAlpha(tint)
     end
 end
 
@@ -929,8 +1032,9 @@ end
 -- from a rectangle's top-left corner. Not a tiled backdrop: a backdrop
 -- tiles by texture coordinates above 1, and the 3.3.5 client clamps those
 -- vertically instead of wrapping (the last texel row is smeared down into
--- vertical bars). Each texture here shows at most one whole copy; the last
--- column and row are cropped with coordinates <= 1.
+-- vertical bars). Each texture here shows at most one whole copy, every other
+-- one mirrored, so the copies meet without seams; the last column and row are
+-- cropped with coordinates <= 1.
 Theme.BACKGROUND_TILE = 256
 
 local Background = {}
@@ -962,7 +1066,14 @@ function Background:Layout(left, top, width, height)
                 self.textures[used] = texture
             end
             texture:SetTexture(path)
-            texture:SetTexCoord(0, w / size, 0, h / size)
+            local left0, right0, top0, bottom0 = 0, w / size, 0, h / size
+            if x / size % 2 == 1 then
+                left0, right0 = 1, 1 - right0
+            end
+            if y / size % 2 == 1 then
+                top0, bottom0 = 1, 1 - bottom0
+            end
+            texture:SetTexCoord(left0, right0, top0, bottom0)
             texture:ClearAllPoints()
             texture:SetPoint("TOPLEFT", self.frame, "TOPLEFT", left + x, -(top + y))
             texture:SetWidth(w)
@@ -977,13 +1088,25 @@ function Background:Layout(left, top, width, height)
     self.rect = { left, top, width, height }
 end
 
+function Background:SetVertexColor(r, g, b, a)
+    for index = 1, self.used do
+        self.textures[index]:SetVertexColor(r, g, b, a or 1)
+    end
+end
+
+function Background:Show()
+    for index = 1, self.used do
+        self.textures[index]:Show()
+    end
+end
+
 function Background:Hide()
     for _, texture in ipairs(self.textures) do
         texture:Hide()
     end
 end
 
--- The tiled dark-iron interior of a window, inset to the pipes' centre
+-- The tiled dark-iron interior of a window, inset to the rails' centre
 -- lines (the window has a fixed size per style).
 function Theme.ApplyBackground(frame, style)
     local frameData = data.frames[style]
@@ -992,41 +1115,139 @@ function Theme.ApplyBackground(frame, style)
         frame:SetBackdrop(nil) -- an older build's tiled backdrop
     end
     frame.wmcBackground = frame.wmcBackground or Theme.CreateBackground(frame)
-    -- (with a column as the right edge: to behind its spine, frameData.inside)
-    frame.wmcBackground:Layout(inset, inset, (frameData.inside or (frameData.width - inset)) - inset, frameData.height - 2 * inset)
+    frame.wmcBackground:Layout(inset, inset, frameData.width - 2 * inset, frameData.height - 2 * inset)
     return frame.wmcBackground
 end
 
 --[[ Popup look ]]
 
--- A soft drop shadow around `frame`: stacked translucent black layers,
--- each a little larger and fainter (no art needed). `spread` units wide,
--- shifted `dx`, `dy` (down-right) like a light from the top-left.
-Theme.SHADOW_SPREAD = 24
-Theme.SHADOW_OFFSET = 4
-Theme.SHADOW_ALPHA = 0.11
-
-function Theme.CreateShadow(frame, spread, dx, dy)
-    spread = spread or Theme.SHADOW_SPREAD
-    dx = dx or Theme.SHADOW_OFFSET
-    dy = dy or Theme.SHADOW_OFFSET
-    local layers = {}
-    local steps = math.max(1, math.floor(spread / 2))
-    for step = 1, steps do
-        local outset = step * 2
-        local texture = frame:CreateTexture(nil, "BACKGROUND")
-        if texture.SetDrawLayer then
-            texture:SetDrawLayer("BACKGROUND", -8)
-        end
-        texture:SetTexture(0, 0, 0, 1)
-        -- Inner layers stack up darkest; the outer ones fade out.
-        local fade = 1 - (step - 1) / steps
-        texture:SetVertexColor(0, 0, 0, Theme.SHADOW_ALPHA * fade)
-        texture:SetPoint("TOPLEFT", frame, "TOPLEFT", -outset + dx, outset - dy)
-        texture:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", outset + dx, -outset - dy)
-        layers[step] = texture
+-- A popup's page on `body`: the windows' stone and a thin frame, its shadow
+-- part of it. kind: "popup" (the small windows': bright brass and a wide
+-- shadow, to stand off from the window under it), "slim" (grey: tooltips,
+-- menus) or "flat" (the flyout's). Its parts lie below
+-- ARTWORK's text and OVERLAY.
+-- The stone ends under the frame's lines, not beside them: a size a hair
+-- under a whole number loses a unit.
+local POPUP_STONE = 1
+function Theme.CreatePopupPage(body, kind)
+    local page = {}
+    page.iron = Theme.CreateBackground(body, "BORDER", 0)
+    page.frame = Theme.CreateSlice(body, "ARTWORK")
+    page.frame:SetHollow(true)
+    page.frame:SetPiece((kind or "popup") .. "-frame")
+    local function layout(width, height)
+        page.iron:Layout(POPUP_STONE, POPUP_STONE, width - 2 * POPUP_STONE, height - 2 * POPUP_STONE)
     end
-    return layers
+    Theme.WatchSize(body, layout)
+    layout(body:GetWidth() or 0, body:GetHeight() or 0)
+    return page
+end
+
+-- The small windows' geometry, in units: what is in one keeps POPUP_PAD from
+-- its sides and POPUP_BOTTOM from its foot, starts POPUP_CONTENT_TOP down,
+-- under the title, and leaves POPUP_BUTTON_GAP over its row of buttons.
+Theme.POPUP_PAD = 16
+Theme.POPUP_CONTENT_TOP = 44
+Theme.POPUP_BUTTON_GAP = 16
+Theme.POPUP_BOTTOM = 16
+Theme.POPUP_TITLE_HEIGHT = 36 -- the room the title and its line take
+
+-- Windows in the popups' look instead of a frame (WMC-Window's popup look:
+-- the small windows' page, its title the drag handle, a plain X at its end):
+-- their size and content insets.
+Theme.POPUP_FRAMES = {
+    text = { width = 524, height = 380,
+        insets = { left = Theme.POPUP_PAD, right = Theme.POPUP_PAD, top = Theme.POPUP_CONTENT_TOP,
+            bottom = Theme.POPUP_BOTTOM } },
+}
+
+-- A small window's title on `body`: gold words and a thin line to the right
+-- side, `room` units short of it. Returns the words' font string.
+-- The middle is at half a unit: the line, the second of its piece's three
+-- units, then lies on a whole one.
+local TITLE_MIDDLE = 20.5
+local TITLE_GAP = 10
+function Theme.CreatePopupTitle(body, room)
+    local title = body:CreateFontString(nil, "OVERLAY", "QuintessenceFontHeading")
+    title:SetPoint("LEFT", body, "TOPLEFT", Theme.POPUP_PAD, -TITLE_MIDDLE)
+    title:SetJustifyH("LEFT")
+    title.line = Theme.CreateRule(body)
+    title.line:SetPoint("LEFT", title, "RIGHT", TITLE_GAP, 0)
+    title.line:SetPoint("RIGHT", body, "TOPRIGHT", -Theme.POPUP_PAD - (room or 0), -TITLE_MIDDLE)
+    return title
+end
+
+-- A small window's look on `popup` (the table its parts are kept in): the
+-- page on popup.body, a child of `frame` under everything else, and
+-- popup.title with its name.
+function Theme.CreatePopupLook(popup, frame, name)
+    local body = CreateFrame("Frame", nil, frame)
+    body:SetAllPoints(frame)
+    popup.body = body
+    popup.look = Theme.CreatePopupPage(body)
+    popup.title = Theme.CreatePopupTitle(body)
+    popup.title:SetText(name or "")
+end
+
+-- The letters on a keycap: dark, as cut into its face, which lies above the
+-- cap's skirt.
+Theme.CAP_FACE = 1.5
+function Theme.CreateCapText(cap)
+    local text = cap:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
+    text:SetPoint("LEFT", cap, "LEFT", 4, Theme.CAP_FACE)
+    text:SetPoint("RIGHT", cap, "RIGHT", -4, Theme.CAP_FACE)
+    text:SetJustifyH("CENTER")
+    text:SetTextColor(unpack(Theme.colors.carved))
+    text:SetShadowOffset(0, 0)
+    return text
+end
+
+-- A square icon's slot: its brass ring over `frame`, an icon's button, and
+-- the lit one while it is selected. The icon goes SLOT_RIM inside it.
+-- :SetEmpty() is for a slot with no icon: a shaded well.
+Theme.SLOT_SIZE = Theme.PieceSize("slot")
+Theme.SLOT_RIM = 3
+function Theme.CreateSlotRing(frame)
+    local ring = frame:CreateTexture(nil, "OVERLAY")
+    Theme.PlacePiece(ring, "slot", frame)
+    function ring:SetSelected(selected)
+        Theme.PlacePiece(self, selected and "slot-selected" or "slot", frame)
+    end
+    function ring:SetEmpty()
+        Theme.PlacePiece(self, "slot-empty", frame)
+    end
+    return ring
+end
+
+-- The quiet rule between a page's groups, on `parent` between `left` and
+-- `right` units from its sides; anchor its top with SetPoint.
+function Theme.CreateRule(parent)
+    local rule = CreateFrame("Frame", nil, parent)
+    rule:SetHeight(select(2, Theme.PieceSize("divider")))
+    rule.slice = Theme.CreateSlice(rule, "ARTWORK")
+    rule.slice:SetPiece("divider")
+    return rule
+end
+
+-- The darker column at the left of a page, `width` units wide, and the line
+-- where it ends. :SetWidth(units) moves its end.
+local COLUMN_SHADE = 0.28
+function Theme.CreateColumn(page, width)
+    local column = { shade = page:CreateTexture(nil, "BACKGROUND"), edge = page:CreateTexture(nil, "BORDER") }
+    column.shade:SetTexture(0, 0, 0, 1)
+    column.shade:SetVertexColor(0, 0, 0, COLUMN_SHADE)
+    Theme.SetPiece(column.edge, "column-edge")
+    column.edge:SetWidth((Theme.PieceSize("column-edge")))
+    function column:SetWidth(units)
+        self.shade:ClearAllPoints()
+        self.shade:SetPoint("TOPLEFT", page, "TOPLEFT", 2, 0)
+        self.shade:SetPoint("BOTTOMRIGHT", page, "BOTTOMLEFT", units, 0)
+        self.edge:ClearAllPoints()
+        self.edge:SetPoint("TOPLEFT", page, "TOPLEFT", units - 5, 0)
+        self.edge:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", units - 5, 0)
+    end
+    column:SetWidth(width)
+    return column
 end
 
 -- The dark veil over a window while a modal popup is open.

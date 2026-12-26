@@ -1,8 +1,8 @@
 local addon = WMacroCompiler
 
 --[[-----------------------------------------------------------------------------
-Macros (addon.Macros): the game's macro slots, as the Macro Bank sees them
-(bank-plan.md). No frames of its own except the long macros' secure buttons.
+Macros (addon.Macros): the game's macro slots, as the Macro Bank sees them.
+No frames of its own except the long macros' secure buttons.
 
 Slots: 36 General (index 1-36, account-wide) and 18 Character (37-54). The
 client keeps each tab sorted, so a create, a rename or a delete moves the

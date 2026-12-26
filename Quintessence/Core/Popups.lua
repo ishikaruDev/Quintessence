@@ -9,18 +9,20 @@ Blizzard's StaticPopup frames and UIDropDownMenu lists are shared by the
 whole game UI and every other addon (and ElvUI skins them), so WMC does not
 reskin them; it draws its own.
 
-Dialog (addon.Dialog): one shared, modal dialog in popup style A -- the
-sections' 9-slice panel border around the dark-iron background, with a gold
-section tab as its title ("DELETE TEMPLATE"). While it is open a dark veil
-covers the owner window (and blocks its clicks and mouse wheel), and a wide
-soft shadow sets the dialog off from it. It is always above the owner
-window, its frame art and the export/import window.
+Dialog (addon.Dialog): one shared, modal dialog in the small windows' look
+(Theme.CreatePopupLook), its name in gold at its top. While it is open a dark veil covers the owner window (and blocks its clicks
+and mouse wheel), and a wide soft shadow sets the dialog off from it. It is
+always above the owner window, its frame art and the export/import window.
 
   Dialog:Register(which, def)       def fields:
-      title        section tab text
-      text         body text; "%s" is replaced by Show's textArg
-      hint         optional dim second line ("Esc to keep editing")
-      hasEditBox   one-line input under the text (cyan focus glow)
+      title        its name, at its top; or function(data) -> it
+      text         body text; "%s" is replaced by Show's textArg. A question
+                   is centred, an input's label at the left over it
+      hint         optional dim line under the text and the input ("Esc to keep editing");
+                   or function(data) -> it, or nil
+      checks       function(data) -> { { key, text, on }, ... }: tick boxes
+                   under the text; an action finds them in data[key]
+      hasEditBox   one-line input under the text (its rim lit while it has the keyboard)
       maxLetters   input limit (0 / nil = none)
       editText     function(data) -> the input's initial text
       highlight    select the initial text
@@ -56,8 +58,16 @@ Escape and after an item is chosen.
   Menu:Click(index), Menu:Close(), Menu:IsShown(), Menu:IsOpenFor(client),
   Menu:SetOffset(n), Menu:Scroll(delta), Menu.items.
 
+A row that leads to a list has `items` in place of `func`, and an arrow at
+its end: pointed at or clicked, its list opens beside the menu (at the left
+when the right has no room). It stays while the pointer is on its way there:
+another row has to be rested on a moment before the list closes or changes.
+Choosing in it, Escape or a click outside closes both. Menu.submenu is that
+list, a menu of its own: .items, :Click(index), :IsShown(), .from (the row's
+index); Menu:Point(index) is the pointer coming to a row.
+
 WMC-Dropdown's list is this menu too: as wide as the dropdown, the current
-value marked with the gold check mark (and a faint gold band). A list
+value marked with the gold check mark (and a faint brown band). A list
 longer than Menu.MAX_ROWS rows scrolls (themed scrollbar, mouse wheel) and
 opens scrolled to the current value.
 
@@ -97,17 +107,19 @@ Dialog.OwnerLevel = ownerLevel
 Dialog.ReleaseKeyboard = releaseKeyboard
 
 local WIDTH = 360
-local TAB_HALF = math.floor(Theme.SECTION_TAB_HEIGHT / 2)
-local RIM = 5            -- the panel art's rim (and corner brackets)
-local PAD = 18           -- body inset from the dialog's left/right edges
-local TEXT_TOP = Theme.SECTION_TAB_HEIGHT + 12
-local TEXT_GAP = 12      -- text -> input, and input/text -> buttons
+local PAD = Theme.POPUP_PAD
+local TEXT_TOP = Theme.POPUP_CONTENT_TOP
+local QUESTION_DROP = 4   -- a question starts this much lower than an input's label
+local TEXT_SPACING = 4   -- between the text's lines
+local FIELD_GAP = 8      -- text -> input
+local HINT_GAP = 8
+local ROW_GAP = Theme.POPUP_BUTTON_GAP -- over the buttons
 local BUTTON_GAP = 10
 local BUTTON_MIN = 96
-local BUTTON_HEIGHT = 24
-local FIELD_HEIGHT = 24
-local BOTTOM_PAD = 16
-local HINT_COLOR = "|cff9a9a9a"
+local BUTTON_HEIGHT = 26
+local FIELD_HEIGHT = 26
+local BOTTOM_PAD = Theme.POPUP_BOTTOM
+local CHECK_STEP = 26
 
 Dialog.WIDTH = WIDTH
 
@@ -173,30 +185,25 @@ function Dialog:Build()
     catcher:SetScript("OnMouseWheel", Veil_OnMouseWheel)
     self.catcher = catcher
 
-    -- The panel starts at the tab's middle, like a WMC-Section.
-    local body = CreateFrame("Frame", nil, frame)
-    body:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, -TAB_HALF)
-    body:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
-    self.body = body
-    self.shadow = Theme.CreateShadow(body)
-    self.panel = Theme.CreatePanel(body, "BACKGROUND")
-    -- Dark iron inside the rim, over the panel's own charcoal centre.
-    self.background = Theme.CreateBackground(body, "BORDER", 0)
-
-    local tab = Theme.CreateSectionTab(frame)
-    tab:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-    self.tab = tab
+    Theme.CreatePopupLook(self, frame)
+    local body = self.body
 
     -- On the body (a child frame, drawn over the dialog frame itself).
     local text = body:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
     text:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -TEXT_TOP)
     text:SetWidth(WIDTH - 2 * PAD)
-    text:SetJustifyH("LEFT")
     text:SetJustifyV("TOP")
+    if text.SetSpacing then
+        text:SetSpacing(TEXT_SPACING)
+    end
     if text.SetNonSpaceWrap then
         text:SetNonSpaceWrap(true)
     end
     self.text = text
+    local hint = body:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
+    hint:SetWidth(WIDTH - 2 * PAD)
+    hint:SetTextColor(unpack(Theme.colors.dim))
+    self.hint = hint
 
     local editBox = CreateFrame("EditBox", nil, frame)
     editBox:SetAutoFocus(false)
@@ -212,6 +219,7 @@ function Dialog:Build()
     self.editBox = editBox
 
     self.buttons = {}
+    self.checks = {}
 end
 
 -- A themed window darkens along its frame's outline (Theme.DimFrame); the
@@ -299,18 +307,62 @@ local function measure(fontString, fallback)
     return (type(value) == "number" and value > 0) and math.ceil(value) or fallback
 end
 
+-- The tick boxes, from `height` down -> where they end.
+local function layChecks(self, height)
+    local def, data = self.def, self.data
+    local checks = def.checks and def.checks(data) or {}
+    for index, check in ipairs(checks) do
+        local box = self.checks[index]
+        if not box then
+            box = AceGUI:Create("WMC-CheckBox")
+            box.frame:SetParent(self.frame)
+            self.checks[index] = box
+        end
+        box:SetLabel(check.text)
+        box:SetWidth(WIDTH - 2 * PAD)
+        box:SetValue(check.on)
+        data[check.key] = check.on
+        box:SetCallback("OnValueChanged", function(_, _, on)
+            data[check.key] = on and true or false
+        end)
+        box.frame:ClearAllPoints()
+        box.frame:SetPoint("TOPLEFT", self.frame, "TOPLEFT", PAD, -(height + FIELD_GAP + (index - 1) * CHECK_STEP))
+        box.frame:SetFrameStrata(self.frame:GetFrameStrata())
+        box.frame:SetFrameLevel(self.frame:GetFrameLevel() + 3)
+        box.frame:Show()
+    end
+    for index = #checks + 1, #self.checks do
+        self.checks[index].frame:Hide()
+    end
+    return #checks > 0 and height + FIELD_GAP + #checks * CHECK_STEP or height
+end
+
 function Dialog:Layout()
     local def = self.def
-    local height = TEXT_TOP + measure(self.text, 14)
+    local top = TEXT_TOP + (def.hasEditBox and 0 or QUESTION_DROP)
+    self.text:ClearAllPoints()
+    self.text:SetPoint("TOPLEFT", self.frame, "TOPLEFT", PAD, -top)
+    local height = top + measure(self.text, 14)
     local editBox = self.editBox
     if def.hasEditBox then
-        height = height + TEXT_GAP
+        height = height + FIELD_GAP
         editBox:ClearAllPoints()
         editBox:SetPoint("TOPLEFT", self.frame, "TOPLEFT", PAD, -height)
         editBox:SetPoint("TOPRIGHT", self.frame, "TOPRIGHT", -PAD, -height)
         height = height + FIELD_HEIGHT
     end
-    height = height + TEXT_GAP + 4
+    height = layChecks(self, height)
+    local hint = self.hint
+    if self.hintText then
+        height = height + HINT_GAP
+        hint:ClearAllPoints()
+        hint:SetPoint("TOPLEFT", self.frame, "TOPLEFT", PAD, -height)
+        height = height + measure(hint, 12)
+        hint:Show()
+    else
+        hint:Hide()
+    end
+    height = height + ROW_GAP
 
     -- Buttons, one row, centred.
     local widths, total = {}, 0
@@ -344,9 +396,6 @@ function Dialog:Layout()
     height = math.ceil(height)
     self.frame:SetHeight(height)
     self.height = height
-    local bodyHeight = height - TAB_HALF
-    self.background:Layout(RIM, RIM, WIDTH - 2 * RIM, bodyHeight - 2 * RIM)
-    self.tab:SetFrameLevel(self.frame:GetFrameLevel() + 3)
     editBox:SetFrameLevel(self.frame:GetFrameLevel() + 3)
 end
 
@@ -371,15 +420,25 @@ function Dialog:Show(which, textArg, data)
     self.which, self.def, self.data = which, def, data
     self.owner = def.owner and def.owner() or self.mainOwner
 
-    self.tab:SetText(def.title or "")
+    local title = def.title or ""
+    if type(title) == "function" then
+        title = title(data)
+    end
+    self.title:SetText(title)
     local body = def.text or ""
     if body:find("%s", 1, true) then
         body = body:format(tostring(textArg or ""))
     end
-    if def.hint then
-        body = body .. "\n" .. HINT_COLOR .. def.hint .. "|r"
-    end
     self.text:SetText(body)
+    self.hintText = def.hint
+    if type(def.hint) == "function" then
+        self.hintText = def.hint(data)
+    end
+    self.hint:SetText(self.hintText or "")
+    local side = def.hasEditBox and "LEFT" or "CENTER"
+    self.text:SetJustifyH(side)
+    self.text:SetTextColor(unpack(def.hasEditBox and Theme.colors.label or Theme.colors.text))
+    self.hint:SetJustifyH(side)
 
     local editBox = self.editBox
     if def.hasEditBox then
@@ -391,7 +450,7 @@ function Dialog:Show(which, textArg, data)
         editBox:Hide()
     end
 
-    -- Above the owner window, its pipe art (+20) and the export window (+50).
+    -- Above the owner window, its frame art (+20) and the export window (+50).
     local level = ownerLevel(self.owner)
     local veil = self:Veil()
     if veil then
@@ -486,22 +545,35 @@ end
 
 --[[ Menu ]]
 
-local Menu = { items = {}, offset = 0, visible = 0 }
+local Menu = { items = {}, offset = 0, visible = 0, name = "WMCMenu" }
 addon.Menu = Menu
 
-local ROW_HEIGHT = 20
-local ROW_PAD_X = 10
-local MENU_PAD = 6
+-- The list beside: the menu's functions, on fields of its own.
+local Submenu = setmetatable({ items = {}, offset = 0, visible = 0, name = "WMCSubmenu", parent = Menu }, {
+    __index = function(_, key)
+        return type(Menu[key]) == "function" and Menu[key] or nil
+    end,
+})
+Menu.submenu = Submenu
+
+local ROW_HEIGHT = 27
+local ROW_PAD_X = 11
+local MENU_PAD = 3       -- the bands run up to the frame
 local MENU_MIN_WIDTH = 140
 local MAX_ROWS = 12      -- longer lists scroll
 local CHECK_SPACE = 20   -- a list's check-mark column (the piece is 18 wide)
-local BAR_GAP = 2
+local BAR_GAP, BAR_INSET = 4, 5
+local MORE_SPACE = 16     -- the arrow of a row that leads to a list, and its gap
+local SUBMENU_DELAY = 0.25 -- seconds another row is rested on before the list beside goes
+local SUBMENU_GAP = 2     -- between the menu and the list beside
+local SUBMENU_LEVEL = 5   -- over the menu's own rows and scrollbar
+local BAND_ALPHA, CURRENT_ALPHA = 1, 0.45 -- the row pointed at, a list's current value
 
 Menu.MAX_ROWS = MAX_ROWS
 Menu.ROW_HEIGHT = ROW_HEIGHT
 
 local function Row_OnClick(row)
-    Menu:Click(row.index)
+    row.menu:Click(row.index)
 end
 
 local function Menu_OnKeyDown(frame, key)
@@ -511,7 +583,7 @@ local function Menu_OnKeyDown(frame, key)
 end
 
 local function Menu_OnMouseWheel(frame, delta)
-    Menu:Scroll(-delta)
+    frame.menu:Scroll(-delta)
 end
 
 local function Catcher_OnMouseDown()
@@ -519,54 +591,67 @@ local function Catcher_OnMouseDown()
 end
 
 local function Bar_OnValueChanged(slider, value)
-    Menu:SetOffset(value)
+    slider.menu:SetOffset(value)
 end
 
-local function UpButton_OnClick()
-    Menu:Scroll(-1)
-end
-
-local function DownButton_OnClick()
-    Menu:Scroll(1)
+-- Another row has been rested on long enough: its list, or none.
+local function Menu_OnUpdate(frame, elapsed)
+    local self = frame.menu
+    if not self.waiting then
+        return
+    end
+    self.waiting = self.waiting - elapsed
+    if self.waiting <= 0 then
+        self.waiting = nil
+        self:OpenSubmenu(self.pointed)
+    end
 end
 
 function Menu:Build()
     if self.frame then
         return
     end
-    -- Everywhere outside the menu: a click there closes it. That includes
-    -- the dropdown that opened a list, so clicking its field again closes
-    -- the list (the click never reaches the field to reopen it).
-    local catcher = CreateFrame("Frame", nil, UIParent)
-    catcher:Hide()
-    catcher:SetFrameStrata("FULLSCREEN_DIALOG")
-    catcher:SetAllPoints(UIParent)
-    catcher:EnableMouse(true)
-    catcher:SetScript("OnMouseDown", Catcher_OnMouseDown)
-    self.catcher = catcher
+    if not self.parent then
+        -- Everywhere outside the menu: a click there closes it. That includes
+        -- the dropdown that opened a list, so clicking its field again closes
+        -- the list (the click never reaches the field to reopen it).
+        local catcher = CreateFrame("Frame", nil, UIParent)
+        catcher:Hide()
+        catcher:SetFrameStrata("FULLSCREEN_DIALOG")
+        catcher:SetAllPoints(UIParent)
+        catcher:EnableMouse(true)
+        catcher:SetScript("OnMouseDown", Catcher_OnMouseDown)
+        self.catcher = catcher
+    end
 
-    local frame = CreateFrame("Frame", "WMCMenu", UIParent)
+    local frame = CreateFrame("Frame", self.name, UIParent)
+    frame.menu = self
     frame:Hide()
     frame:SetFrameStrata("FULLSCREEN_DIALOG")
     frame:SetClampedToScreen(true)
     frame:EnableMouse(true)
-    if frame.EnableKeyboard then
-        frame:EnableKeyboard(true)
+    if self.parent then
+        frame:SetScript("OnEnter", function() self.parent.waiting = nil end)
+    else
+        if frame.EnableKeyboard then
+            frame:EnableKeyboard(true)
+        end
+        frame:SetScript("OnKeyDown", Menu_OnKeyDown)
+        frame:SetScript("OnUpdate", Menu_OnUpdate)
     end
-    frame:SetScript("OnKeyDown", Menu_OnKeyDown)
     if frame.EnableMouseWheel then
         frame:EnableMouseWheel(true)
     end
     frame:SetScript("OnMouseWheel", Menu_OnMouseWheel)
-    self.shadow = Theme.CreateShadow(frame, 12, 3, 3)
-    self.panel = Theme.CreatePanel(frame)
+    self.page = Theme.CreatePopupPage(frame, "slim")
     self.frame = frame
     self.rows = {}
 
     -- The themed scrollbar of a long list; one row per step. Named:
     -- UIPanelScrollBarTemplate finds its arrows by global name.
-    local size = Theme.SCROLLBAR_WIDTH
-    local bar = CreateFrame("Slider", "WMCMenuScrollBar", frame, "UIPanelScrollBarTemplate")
+    local size = Theme.SCROLL_ARROW_HEIGHT
+    local bar = CreateFrame("Slider", self.name .. "ScrollBar", frame, "UIPanelScrollBarTemplate")
+    bar.menu = self
     -- The template's own OnValueChanged scrolls its parent (SetVerticalScroll),
     -- which only a ScrollFrame has; the menu is a plain frame. Drop it before
     -- SetValue fires it.
@@ -575,37 +660,75 @@ function Menu:Build()
     bar:SetValueStep(1)
     bar:SetValue(0)
     bar:Hide()
-    bar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -MENU_PAD, -MENU_PAD - size)
-    bar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -MENU_PAD, MENU_PAD + size)
+    bar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -BAR_INSET, -BAR_INSET - size)
+    bar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -BAR_INSET, BAR_INSET + size)
     local upButton, downButton = Theme.ScrollBarButtons(bar)
     Theme.SkinScrollBar(bar, upButton, downButton)
     -- The template's arrows step half the bar's height; ours step a row.
     if upButton then
-        upButton:SetScript("OnClick", UpButton_OnClick)
+        upButton:SetScript("OnClick", function() self:Scroll(-1) end)
     end
     if downButton then
-        downButton:SetScript("OnClick", DownButton_OnClick)
+        downButton:SetScript("OnClick", function() self:Scroll(1) end)
     end
     -- Set the script last, so it doesn't fire yet.
     bar:SetScript("OnValueChanged", Bar_OnValueChanged)
     self.scrollbar, self.upButton, self.downButton = bar, upButton, downButton
 end
 
+-- A row's brown band: whole while it is pointed at or its list is open
+-- beside, faint under a list's current value; and its words' colour.
+local function paintRow(row)
+    local menu = row.menu
+    local item = menu.items[row.index]
+    if not item then
+        return
+    end
+    local open = item.items and not menu.parent and Submenu:IsShown() and Submenu.from == row.index
+    local hovered = (row.hovered or open) and not item.disabled
+    if hovered or row.isCurrent then
+        row.band:SetVertexColor(1, 1, 1, hovered and BAND_ALPHA or CURRENT_ALPHA)
+        row.band:Show()
+    else
+        row.band:Hide()
+    end
+    local colors = Theme.colors
+    row.label:SetTextColor(unpack(item.disabled and colors.disabled or item.danger and colors.danger
+        or hovered and colors.ink or colors.text))
+end
+
+local function Row_OnEnter(row)
+    row.hovered = true
+    paintRow(row)
+    local parent = row.menu.parent
+    if parent then
+        parent.waiting = nil
+    else
+        row.menu:Point(row.index)
+    end
+end
+
+local function Row_OnLeave(row)
+    row.hovered = nil
+    paintRow(row)
+    if not row.menu.parent then
+        row.menu.waiting = nil
+    end
+end
+
 local function rowFor(self, slot)
     local row = self.rows[slot]
     if not row then
         row = CreateFrame("Button", nil, self.frame)
+        row.menu = self
         row:SetHeight(ROW_HEIGHT)
         row:RegisterForClicks("LeftButtonUp")
         row:SetScript("OnClick", Row_OnClick)
-        local gold = Theme.colors.gold
-        -- A list's current value: a faint gold band and the check mark.
-        local current = row:CreateTexture(nil, "BACKGROUND")
-        current:SetAllPoints(row)
-        current:SetTexture(1, 1, 1, 1)
-        current:SetVertexColor(gold[1], gold[2], gold[3], 0.10)
-        current:Hide()
-        row.current = current
+        row:SetScript("OnEnter", Row_OnEnter)
+        row:SetScript("OnLeave", Row_OnLeave)
+        row.band = Theme.CreateSlice(row, "BACKGROUND")
+        row.band:SetPiece("menu-band")
+        row.band:Hide()
         local check = row:CreateTexture(nil, "OVERLAY")
         Theme.SetPiece(check, "check-mark")
         local checkWidth, checkHeight = Theme.PieceSize("check-mark")
@@ -614,17 +737,17 @@ local function rowFor(self, slot)
         check:SetPoint("LEFT", row, "LEFT", ROW_PAD_X - 6, 0)
         check:Hide()
         row.check = check
-        local label = row:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlightSmall")
+        local label = row:CreateFontString(nil, "OVERLAY", "QuintessenceFontHighlight")
         label:SetJustifyH("LEFT")
         row.label = label
-        local highlight = row:CreateTexture(nil, "HIGHLIGHT")
-        highlight:SetAllPoints(row)
-        highlight:SetTexture(1, 1, 1, 1)
-        highlight:SetVertexColor(gold[1], gold[2], gold[3], 0.18)
-        if highlight.SetBlendMode then
-            highlight:SetBlendMode("ADD")
-        end
-        row.highlight = highlight
+        local more = row:CreateTexture(nil, "OVERLAY")
+        Theme.SetPiece(more, "arrow-right")
+        local moreWidth, moreHeight = Theme.PieceSize("arrow-right")
+        more:SetWidth(moreWidth)
+        more:SetHeight(moreHeight)
+        more:SetPoint("RIGHT", row, "RIGHT", -ROW_PAD_X, 0)
+        more:Hide()
+        row.more = more
         self.rows[slot] = row
     end
     return row
@@ -647,20 +770,15 @@ function Menu:Refresh()
         local item = self.items[index]
         row.index = index
         row.label:SetText(item.text or "")
+        if item.items then row.more:Show() else row.more:Hide() end
         if item.disabled then
             row:Disable()
-            row.label:SetTextColor(unpack(Theme.colors.disabled))
         else
             row:Enable()
-            row.label:SetTextColor(unpack(Theme.colors.text))
         end
-        if self.isList and (index == self.selected or item.checked) then
-            row.check:Show()
-            row.current:Show()
-        else
-            row.check:Hide()
-            row.current:Hide()
-        end
+        row.isCurrent = self.isList and (index == self.selected or item.checked) and true or false
+        if row.isCurrent then row.check:Show() else row.check:Hide() end
+        paintRow(row)
     end
     local maxOffset = #self.items - self.visible
     if self.upButton then
@@ -680,6 +798,7 @@ function Menu:SetOffset(value)
         return
     end
     self.offset = value
+    self:CloseSubmenu()
     self:Refresh()
     if self.scrollbar then
         self.scrollbar:SetValue(value)
@@ -690,22 +809,25 @@ function Menu:Scroll(delta)
     self:SetOffset(self.offset + (delta or 0))
 end
 
--- items: { { text = "Rename...", func = fn, disabled = bool, checked = bool }, ... }
---   (checked: a check mark and gold band, as `selected`, with opts.list)
+-- items: { { text = "Rename...", func = fn, disabled = bool, checked = bool, danger = bool }, ... }
+--   (checked: a check mark and a band, as `selected`, with opts.list;
+--   danger: in red, for what deletes;
+--   items, in place of func: the list that opens beside, or a function()
+--   that makes it when it does; `list` as in opts, for that list)
 -- anchor: a frame (the menu opens under it), or nil for the cursor.
 -- opts (optional; a dropdown's list):
 --   width     the exact width (default: fit the widest item)
---   selected  index of the current value: check mark + gold band, and the
+--   selected  index of the current value: check mark + faint band, and the
 --             list opens scrolled so it is visible
 --   list      true: reserve the check-mark column even with no selection
 --   client    whoever opened it (see IsOpenFor)
 --   onClose   function(): runs once when it closes, however it closes
 --             (before a chosen item's func)
--- (a window, or a popup that holds controls: wmcPopup, Bank/Settings.lua)
+-- (the window an anchor is in)
 local function windowOf(anchor)
     local frame = anchor
     while frame and frame.GetParent do
-        if frame.wmcArts or frame.wmcPopup then
+        if frame.wmcArts then
             return frame
         end
         frame = frame:GetParent()
@@ -713,11 +835,8 @@ local function windowOf(anchor)
     return nil
 end
 
-function Menu:Open(items, anchor, opts)
-    self:Build()
-    self:Close()
-    releaseKeyboard()
-    opts = opts or {}
+-- The rows for the items, and the frame's size; `level`: its frame level.
+function Menu:Fill(items, opts, level)
     self.items = items or {}
     self.opts = opts
     self.client = opts.client
@@ -739,18 +858,16 @@ function Menu:Open(items, anchor, opts)
             probe:SetText(item.text or "")
             local textWidth = probe.GetStringWidth and probe:GetStringWidth()
             if type(textWidth) == "number" then
-                width = math.max(width, math.ceil(textWidth) + textLeft + ROW_PAD_X + 2 * MENU_PAD + barSpace)
+                width = math.max(width, math.ceil(textWidth) + (item.items and MORE_SPACE or 0) + textLeft + ROW_PAD_X + 2 * MENU_PAD + barSpace)
             end
         end
     end
 
     -- The frame's level first, then its children's: the client moves a
     -- frame's children with it, so lowering the frame after them (a menu of
-    -- the settings popup, then one of the bank window: a lower owner) would
+    -- a window over the main one, then one of the main: a lower owner) would
     -- sink the rows under its backdrop, an empty menu.
-    local level = ownerLevel(opts.owner or windowOf(anchor) or self.owner)
-    self.catcher:SetFrameLevel(level + LEVEL_MENU - 1)
-    frame:SetFrameLevel(level + LEVEL_MENU)
+    frame:SetFrameLevel(level)
     for slot = 1, visible do
         local row = rowFor(self, slot)
         local y = -MENU_PAD - (slot - 1) * ROW_HEIGHT
@@ -760,7 +877,8 @@ function Menu:Open(items, anchor, opts)
         row.label:ClearAllPoints()
         row.label:SetPoint("LEFT", row, "LEFT", textLeft, 0)
         row.label:SetPoint("RIGHT", row, "RIGHT", -ROW_PAD_X, 0)
-        row:SetFrameLevel(level + LEVEL_MENU + 1)
+        row:SetFrameLevel(level + 1)
+        row.hovered = nil
         row:Show()
     end
     for slot = visible + 1, #self.rows do
@@ -778,11 +896,12 @@ function Menu:Open(items, anchor, opts)
     self.offset = offset
     local bar = self.scrollbar
     if scrolls then
+        Theme.SetThumbShare(bar, visible / count)
         bar:SetMinMaxValues(0, count - visible)
         bar:SetValue(offset)
-        bar:SetFrameLevel(level + LEVEL_MENU + 1)
+        bar:SetFrameLevel(level + 1)
         for _, button in ipairs({ self.upButton, self.downButton }) do
-            button:SetFrameLevel(level + LEVEL_MENU + 2)
+            button:SetFrameLevel(level + 2)
         end
         bar:Show()
     else
@@ -790,8 +909,18 @@ function Menu:Open(items, anchor, opts)
         bar:SetMinMaxValues(0, 0)
     end
     self:Refresh()
-
     Theme.ScalePopup(frame) -- the windows' scale (Theme.lua)
+end
+
+function Menu:Open(items, anchor, opts)
+    self:Build()
+    self:Close()
+    releaseKeyboard()
+    opts = opts or {}
+    local level = ownerLevel(opts.owner or windowOf(anchor) or self.owner) + LEVEL_MENU
+    self:Fill(items, opts, level)
+    self.catcher:SetFrameLevel(level - 1)
+    local frame = self.frame
     frame:ClearAllPoints()
     if anchor then
         frame:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
@@ -813,7 +942,66 @@ function Menu:Open(items, anchor, opts)
     end
 end
 
+--[[ The list beside ]]
+
+-- The pointer came to a row: its list opens at once when none is open;
+-- else the open one stays until the pointer rests here.
+function Menu:Point(index)
+    self.pointed, self.waiting = index, nil
+    if not Submenu:IsShown() then
+        self:OpenSubmenu(index)
+    elseif Submenu.from ~= index then
+        self.waiting = SUBMENU_DELAY
+    end
+end
+
+-- The list of item `index` beside its row; it has none: closes the open one.
+function Menu:OpenSubmenu(index)
+    if Submenu:IsShown() and Submenu.from == index then
+        return
+    end
+    self:CloseSubmenu()
+    local item = self.items[index]
+    if not item or not item.items or item.disabled then
+        return
+    end
+    local frame = self.frame
+    Submenu:Build()
+    Submenu:Fill(type(item.items) == "function" and item.items() or item.items, { list = item.list },
+        frame:GetFrameLevel() + SUBMENU_LEVEL)
+    Submenu.from = index
+    local beside = Submenu.frame
+    local y = -(index - self.offset - 1) * ROW_HEIGHT
+    local left, right = frame:GetLeft() or 0, frame:GetRight() or 0
+    beside:ClearAllPoints()
+    local across = SUBMENU_GAP + Submenu.width
+    if right + across > Theme.RoomFor(frame) and left >= across then
+        beside:SetPoint("TOPRIGHT", frame, "TOPLEFT", -SUBMENU_GAP, y)
+    else
+        beside:SetPoint("TOPLEFT", frame, "TOPRIGHT", SUBMENU_GAP, y)
+    end
+    beside:Show()
+    self:Refresh()
+end
+
+function Menu:CloseSubmenu()
+    if self.parent then
+        return
+    end
+    self.waiting = nil
+    if Submenu:IsShown() then
+        Submenu.frame:Hide()
+        Submenu.from = nil
+        self:Refresh()
+    end
+end
+
 function Menu:Close()
+    if self.parent then
+        self.parent:Close()
+        return
+    end
+    self:CloseSubmenu()
     if self.catcher then
         self.catcher:Hide()
     end
@@ -830,6 +1018,10 @@ end
 function Menu:Click(index)
     local item = self.items[index]
     if not item or item.disabled then
+        return
+    end
+    if item.items then
+        self:OpenSubmenu(index)
         return
     end
     self:Close()
